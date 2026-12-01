@@ -77,6 +77,8 @@ Every setting is optional; the plugin works with none of them.
 | `PI_AGY_SKIP_PERMISSIONS` | `0` | `1` = auto-approve every tool call (`--dangerously-skip-permissions`). Only use in trusted workspaces. |
 | `PI_AGY_MODE` | agy default | Execution mode: `default` / `accept-edits` / `auto` / `plan`. |
 | `PI_AGY_HOME` | unset | Isolated home for agy, so your global agy rules/skills do not apply. |
+| `PI_AGY_AUTO_CONTINUE` | `1` | Re-send a turn that ended without finishing (upstream hiccup, gate, empty reply) instead of stopping. |
+| `PI_AGY_AUTO_CONTINUE_MAX` | `2` | Maximum automatic continuations per turn; only retryable causes are retried. |
 | `PI_AGY_SAFETY_TIMEOUT` | `3600` | Seconds before a turn with no result is abandoned. A guard against hanging, **not** a failure detector. |
 | `PI_AGY_WATCH_LOG` | `1` | Tail agy's own log to surface upstream errors. `0` disables. |
 | `PI_AGY_LOG_DIR` | `~/.gemini/antigravity-cli/log` | Where agy writes `acp-server-*.log`. |

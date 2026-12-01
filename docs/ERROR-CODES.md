@@ -50,6 +50,28 @@ No capacity available` classifies as `capacity` rather than `network`.
 
 ---
 
+## Which lines count
+
+Only lines emitted by agy's **real error paths** are considered:
+
+| Accepted | Rejected (runtime chatter) |
+|---|---|
+| `errorreport.go:*` | `Monitor … FINISHED/SKIPPED` |
+| `run.go:<line>] Run: attempt N failed` (without `retrying`) | `llm_monitor.go` |
+| `agent executor error` | `keyring.go` / `auth.go` / `boot.go` |
+| `error_code=` / `error_description=` / `status=4xx` | `reconcile_summaries.go` |
+| `finishReason: SAFETY|RECITATION|…` | `cli_setting*` / telemetry |
+
+Two rules keep healthy turns alive:
+
+1. agy retries transient failures itself — a line containing `retrying` is ignored unless the
+   cause is persistent (capacity, quota, auth, permission, model-not-found).
+2. Monitoring output is never a turn failure, even when `triggered=true`: it is agy's own
+   safety evaluation, not an upstream error.
+
+> 2026-12-01: before this gate, `keyringAuth: loaded token`, `ChainedAuth: … via keyring` and
+> `Monitor … triggered=false` were classified as failures, which aborted good turns.
+
 ## Noise filtering
 
 A working `agy` writes thousands of lines that *look* like errors. They are ignored, or every

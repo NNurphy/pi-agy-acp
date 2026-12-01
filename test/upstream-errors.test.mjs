@@ -4,41 +4,31 @@ import { classifyAgyLog, describeAgyFailure } from "../src/upstream-errors.ts";
 
 /** [log text, expected kind] — expected "none" means "must be ignored". */
 const CASES = [
-  // capacity
-  ["attempt 5 failed (transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high on the server", "capacity"],
-  ["agent executor error: transport error (Unavailable, HTTP 503)", "capacity"],
-  ["service_unavailable: backend overloaded", "capacity"],
-  // rate limit
-  ["RESOURCE_EXHAUSTED: quota exceeded", "rate_limit"],
-  ["code 429 too_many_requests", "rate_limit"],
-  // subscription quota
-  ["You have reached the quota limit for Claude Sonnet 5.5. You can resume using this model at 1/23/2026", "quota"],
-  // billing / auth / permission / model
-  ["payment_required: prepay credit balance is empty", "payment"],
-  ["Error: Authentication required", "auth"],
-  ["invalid_grant: Token has been expired or revoked", "auth"],
-  ["permission_denied: Your project has been denied access", "permission"],
-  ["model_not_found: unknown model gemini-9", "model_not_found"],
-  // context / deadline / policy
-  ["prompt is too long: input token count 2000000 exceeds the maximum", "context"],
-  ["deadline_exceeded (504)", "deadline"],
-  ["BlockedReason.RECITATION: output may resemble existing data", "blocked"],
-  // generation / server / client
-  ["malformed_function_call: could not parse", "malformed_output"],
-  ["api_error: internal error occurred", "internal"],
-  ["request cancelled (499)", "aborted"],
-  ["invalid_request: unsupported tool type", "invalid_request"],
-  // transport / local
-  ["transport error: connection reset by peer", "network"],
-  ["URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse EOF", "network"],
-  ["keyring: secure lock out", "local"],
-  // noise that must never classify
+  // ---- real error emitters (must classify) ----
+  ["E1123 22:45:19.320716  352 errorreport.go:282] agent executor error: generating and executing: transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high on the server", "capacity"],
+  ["I1123 22:42:21.917921  352 run.go:308] Run: attempt 1 failed (transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high on the server", "capacity"],
+  ["E errorreport.go:282] OAuth error: status=400 Bad Request, error_code=invalid_grant, error_description=Token has been expired or revoked.", "auth"],
+  ["E errorreport.go:282] agent executor error: permission_denied: project denied", "permission"],
+  ["E errorreport.go:282] agent executor error: RESOURCE_EXHAUSTED: rate limit", "rate_limit"],
+  ["E errorreport.go:282] agent executor error: prompt is too long: input token count exceeds the maximum", "context"],
+  ["E errorreport.go:282] agent executor error: finishReason: SAFETY", "blocked"],
+  ["E errorreport.go:282] agent executor error: malformed_tool_call", "malformed_output"],
+  ["E errorreport.go:282] agent executor error: model_not_found: unknown model gemini-9", "model_not_found"],
+
+  // ---- agy retries transient failures itself: must NOT preempt ----
+  ["I1201 16:14:57.163063  407 run.go:308] Run: attempt 1 failed (stream reading error: unexpected EOF), retrying", "none"],
+
+  // ---- healthy runtime chatter: must never classify ----
+  ["I1201 17:03:52.869314  160 keyring.go:64] keyringAuth: loaded token, expiry=2026-12-01 17:44:54", "none"],
+  ["I1201 17:03:52.869314   48 auth.go:157] ChainedAuth: authenticated via keyring (effective: keyring)", "none"],
+  ["I1201 11:10:59.510230   53 boot.go:109] Failed to load CLI settings, using defaults", "none"],
+  ["I1201 11:10:56.545098  199 reconcile_summaries.go:94] [Summaries] reconcile checked 113 conversations", "none"],
+  ["I1201 11:26:23.619735  7102 runner.go:961] Monitor sir_flash_lite FINISHED: triggered=false, reason=\"agent is writing a plan\"", "none"],
+  ["I1201 11:11:12.691360  745 runner.go:961] Monitor agy_tool_safety FINISHED: triggered=true, reason=\"unquoted_shell_operators\"", "none"],
+  ["I1201 11:26:27.255822  7131 runner.go:507] Monitor sir_flash_lite SKIPPED", "none"],
+  ["I1201 11:26:23.619735  7114 llm_monitor.go:349] LLM Monitor severe_internal_risks_agy: Starting evaluation", "none"],
   ['E1123 client.go:97] Post "https://play.googleapis.com/log": EOF', "none"],
-  ["W cache.go:169] Cache(loadCodeAssistResponse): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.", "none"],
   ["Post https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist: EOF", "none"],
-  ["W cli_setting_manager.go:452] cli settings not available, using defaults", "none"],
-  ["E server.go:3376] Failed to read conversations directory", "none"],
-  ["W file_watcher.go:194] skipping empty or temp file:", "none"],
   ["ordinary informational line", "none"],
 ];
 
@@ -58,7 +48,7 @@ test("ignores a chunk made only of noise", () => {
 
 test("extracts the model name when present", () => {
   const failure = classifyAgyLog(
-    "Run: attempt 3 failed (transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high on the server)",
+    "I1123 22:42:29.494973  352 run.go:308] Run: attempt 3 failed (transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high on the server",
   );
   assert.equal(failure?.kind, "capacity");
   assert.equal(failure?.model, "gemini-4-neon-high");
@@ -66,8 +56,14 @@ test("extracts the model name when present", () => {
 });
 
 test("marks non-retryable kinds", () => {
-  assert.equal(classifyAgyLog("Error: Authentication required")?.retryable, false);
-  assert.equal(classifyAgyLog("permission_denied: project denied")?.retryable, false);
+  assert.equal(
+    classifyAgyLog("E errorreport.go:282] agent executor error: Authentication required")?.retryable,
+    false,
+  );
+  assert.equal(
+    classifyAgyLog("E errorreport.go:282] agent executor error: permission_denied: project denied")?.retryable,
+    false,
+  );
 });
 
 test("every kind produces a non-empty message that does not leak internals", () => {

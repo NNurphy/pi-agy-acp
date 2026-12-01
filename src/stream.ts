@@ -16,10 +16,11 @@ import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { agyLogDir, safetyTimeoutMs as safetyTimeoutMsFromConfig, watchAgyLog } from "./config.ts";
 
 const MODE_ENV = "PI_AGY_MODE";
+const AGY_LOG_DIR = join(homedir(), ".gemini", "antigravity-cli", "log");
 
 /**
  * agy swallows upstream failures: it writes them to its own log and never answers the
@@ -32,7 +33,7 @@ function watchAgyFailures(
   onFailure: (failure: AgyFailure) => void,
   onDead?: () => void,
 ): () => void {
-  if (!pid || !watchAgyLog()) return () => {};
+  if (!pid || process.env.PI_AGY_WATCH_LOG === "0") return () => {};
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
   let offset = -1; // -1 = not initialized yet; start from current EOF
@@ -40,8 +41,7 @@ function watchAgyFailures(
   const tick = () => {
     if (stopped) return;
     try {
-      const logDir = agyLogDir();
-      const file = readdirSync(logDir)
+      const file = readdirSync(AGY_LOG_DIR)
         .filter((name) => name.includes(`-${pid}.log`))
         .sort()
         .pop();
@@ -53,7 +53,7 @@ function watchAgyFailures(
         }
       } else {
         misses = 0;
-        const full = join(logDir, file);
+        const full = join(AGY_LOG_DIR, file);
         const size = statSync(full).size;
         if (offset < 0) {
           offset = size; // ignore everything logged before this turn
@@ -90,8 +90,13 @@ function watchAgyFailures(
 }
 
 /** Last-resort guard against a turn that never settles. Not a failure detector. */
+const SAFETY_TIMEOUT_ENV = "PI_AGY_SAFETY_TIMEOUT";
+const DEFAULT_SAFETY_TIMEOUT_S = 3600;
+
 function safetyTimeoutMs(): number {
-  return safetyTimeoutMsFromConfig();
+  const raw = process.env[SAFETY_TIMEOUT_ENV];
+  const n = raw === undefined ? DEFAULT_SAFETY_TIMEOUT_S : Number(raw);
+  return (Number.isFinite(n) && n > 0 ? n : DEFAULT_SAFETY_TIMEOUT_S) * 1000;
 }
 
 function emptyUsage(): AssistantMessage["usage"] {
@@ -271,10 +276,6 @@ export function streamAgyAcp(
       // Failures are detected from agy's own error text (watchAgyFailures). The timer
       // below is only a last-resort guard so a turn can never hang forever.
       let safetyTimer: NodeJS.Timeout | undefined;
-      let safetyReject: ((error: Error) => void) | undefined;
-      const safety = new Promise<never>((_, reject) => {
-        safetyReject = reject;
-      });
       timedOut = false;
 
       const sink = {
@@ -315,36 +316,74 @@ export function streamAgyAcp(
         },
       };
 
-      let failureReject: ((error: Error) => void) | undefined;
-      const agyFailure = new Promise<never>((_, reject) => {
-        failureReject = reject;
-      });
-      const stopWatch = watchAgyFailures(session.agyPid, (failure) => {
-        lastFailure = failure;
-        failureReject?.(new Error(describeAgyFailure(failure)));
-      });
+      // One attempt = one ACP prompt guarded by the log watcher and the safety timer.
+      // Auto-continue re-sends the turn when it ends without finishing (upstream hiccup,
+      // a gate, an empty reply), so an unattended agent never waits forever.
+      const autoContinueEnabled = (process.env.PI_AGY_AUTO_CONTINUE ?? "1") !== "0";
+      const rawMax = Number(process.env.PI_AGY_AUTO_CONTINUE_MAX ?? 2);
+      const maxAttempts = Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 2;
 
-      const limitMs = safetyTimeoutMs();
-      safetyTimer = setTimeout(() => {
-        timedOut = true;
+      const runAttempt = async (promptBlocks: typeof blocks) => {
+        let rejectFailure: ((error: Error) => void) | undefined;
+        const failure = new Promise<never>((_, reject) => {
+          rejectFailure = reject;
+        });
+        const stopWatch = watchAgyFailures(session.agyPid, (f) => {
+          lastFailure = f;
+          rejectFailure?.(new Error(describeAgyFailure(f)));
+        });
+        let rejectSafety: ((error: Error) => void) | undefined;
+        const safety = new Promise<never>((_, reject) => {
+          rejectSafety = reject;
+        });
+        const limitMs = safetyTimeoutMs();
+        safetyTimer = setTimeout(() => {
+          timedOut = true;
+          try {
+            session.cancel();
+          } catch {
+            // best effort
+          }
+          rejectSafety?.(
+            new Error(
+              limitMs < 60_000
+                ? `agy 已 ${Math.round(limitMs / 1000)} 秒没有结果，主动中止以免永久挂起`
+                : `agy 已 ${Math.round(limitMs / 60000)} 分钟没有结果，主动中止以免永久挂起（已保留已收到的内容）`,
+            ),
+          );
+        }, limitMs);
+        safetyTimer.unref?.();
         try {
-          session.cancel();
-        } catch {
-          // best effort
+          return await Promise.race([safety, session.prompt(promptBlocks, sink, options?.signal), failure]);
+        } finally {
+          if (safetyTimer) clearTimeout(safetyTimer);
+          stopWatch();
         }
-        safetyReject?.(
-          new Error(`agy 已 ${Math.round(limitMs / 60000)} 分钟没有结果，主动中止以免永久挂起（已保留已收到的内容）`),
-        );
-      }, limitMs);
-      safetyTimer.unref?.();
-      const result = await Promise.race([
-        safety,
-        session.prompt(blocks, sink, options?.signal),
-        agyFailure,
-      ]).finally(() => {
-        if (safetyTimer) clearTimeout(safetyTimer);
-        stopWatch();
-      });
+      };
+
+      let result!: Awaited<ReturnType<typeof session.prompt>>;
+      let nextBlocks: typeof blocks = blocks;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          result = await runAttempt(nextBlocks);
+          break;
+        } catch (error) {
+          const reason = lastFailure ? describeAgyFailure(lastFailure) : normalizeError(error);
+          const retryable = !lastFailure || lastFailure.retryable || timedOut;
+          if (!autoContinueEnabled || attempt >= maxAttempts || !retryable || options?.signal?.aborted) throw error;
+          const waitMs = 1200 * (attempt + 1);
+          logLine(`⚠️ ${reason}｜自动继续（第 ${attempt + 1}/${maxAttempts} 次，${Math.round(waitMs / 1000)}s 后）`);
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          lastFailure = undefined;
+          timedOut = false;
+          nextBlocks = [
+            {
+              type: "text",
+              text: `继续。上次中断原因：${reason}。从断点往下做，不要重复已完成的步骤，也不要重述计划。`,
+            },
+          ];
+        }
+      }
       closeThinking();
       // agy sometimes ends a turn after a denied tool without any reply text.
       const replied = output.content.some(

@@ -85,6 +85,17 @@ export function safetyTimeoutMs(): number {
   return (Number.isFinite(seconds) && seconds > 0 ? seconds : 3600) * 1000;
 }
 
+/** Re-send a turn that ended without finishing (`PI_AGY_AUTO_CONTINUE`, default on). */
+export function autoContinueEnabled(): boolean {
+  return truthy(process.env.PI_AGY_AUTO_CONTINUE, true);
+}
+
+/** How many automatic continuations are allowed per turn (`PI_AGY_AUTO_CONTINUE_MAX`, default 2). */
+export function autoContinueMax(): number {
+  const raw = Number(process.env.PI_AGY_AUTO_CONTINUE_MAX ?? 2);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 2;
+}
+
 /** Tail agy's own log for upstream errors (`PI_AGY_WATCH_LOG`, default on). */
 export function watchAgyLog(): boolean {
   return truthy(process.env.PI_AGY_WATCH_LOG, true);

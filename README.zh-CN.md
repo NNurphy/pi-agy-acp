@@ -76,6 +76,8 @@ git clone https://github.com/NNurphy/pi-agy-acp.git ~/.pi/agent/extensions/pi-ag
 | `PI_AGY_SKIP_PERMISSIONS` | `0` | `1` = 自动批准所有工具调用（`--dangerously-skip-permissions`）。只在受信目录使用。 |
 | `PI_AGY_MODE` | agy 默认 | 执行模式：`default` / `accept-edits` / `auto` / `plan`。 |
 | `PI_AGY_HOME` | 未设 | agy 的独立 HOME，使全局 agy 规则/技能不生效。 |
+| `PI_AGY_AUTO_CONTINUE` | `1` | 回合异常结束（上游抖动/被闸门拦/空回复）时自动续跑，不再停下来等人 |
+| `PI_AGY_AUTO_CONTINUE_MAX` | `2` | 每轮最多自动续跑次数（只对可重试原因） |
 | `PI_AGY_SAFETY_TIMEOUT` | `3600` | 一轮超过这么多秒没有任何结果就放弃。这是防挂起的保险，**不是**故障判定。 |
 | `PI_AGY_WATCH_LOG` | `1` | 尾随 agy 日志以识别上游错误。`0` 关闭。 |
 | `PI_AGY_LOG_DIR` | `~/.gemini/antigravity-cli/log` | agy 写 `acp-server-*.log` 的目录。 |

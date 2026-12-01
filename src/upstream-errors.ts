@@ -134,11 +134,49 @@ const RULES: Rule[] = [
   { kind: "local", retryable: false, re: /keyring|advisory lock|update\.lock|must be an absolute path|cannot find the file specified/iu },
 ];
 
+/**
+ * Only lines emitted by agy's real error paths count. agy also logs safety-monitor
+ * evaluations, keyring/auth chatter and boot warnings on *healthy* turns; matching those
+ * aborted good turns (2026-12-01 incident).
+ */
+const ERROR_EMITTERS = [
+  /errorreport\.go:/u,          // central error reporter
+  /run\.go:\d+\] Run: attempt \d+ failed/u, // upstream attempt failures
+  /agent executor error/iu,
+  /error_code=|error_description=/u,
+  /status=\d{3}/u,
+  /finishReason[:=]\s*\w+/u,     // explicit terminal reason (SAFETY / RECITATION / …)
+];
+
+/** Lines from these components are runtime chatter, never turn failures. */
+const NEVER_ERRORS = [
+  "Monitor ",            // Monitor <name> FINISHED / SKIPPED
+  "llm_monitor.go",
+  "keyring.go",
+  "auth.go",
+  "boot.go",
+  "reconcile_summaries.go",
+  "Summaries]",
+  "cli_setting",
+];
+
+/** agy retries transient failures itself; only persistent causes are worth aborting for. */
+const PERSISTENT = /No capacity available|RESOURCE_EXHAUSTED|quota_exceeded|invalid_grant|permission_denied|model_not_found/iu;
+
+function isRealErrorLine(line: string): boolean {
+  if (NEVER_ERRORS.some((noise) => line.includes(noise))) return false;
+  if (!ERROR_EMITTERS.some((re) => re.test(line))) return false;
+  // "Run: attempt 3 failed (… EOF), retrying" — agy is still working, don't preempt it.
+  if (/retrying/iu.test(line) && !PERSISTENT.test(line)) return false;
+  return true;
+}
+
 function meaningfulLines(text: string): string[] {
   return text
     .split(/\r?\n/u)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !NOISE.some((noise) => line.includes(noise)));
+    .filter((line) => line.length > 0 && !NOISE.some((noise) => line.includes(noise)))
+    .filter((line) => isRealErrorLine(line));
 }
 
 const CODE_PATTERNS = [
@@ -171,11 +209,11 @@ export function describeAgyFailure(f: AgyFailure): string {
     case "rate_limit":
       return `agy 被上游限流 429${model}：请求太密集。等 1–2 分钟再试，或换模型。`;
     case "quota":
-      return `agy 订阅额度已用尽${model}：Antigravity 的 5 小时/每周配额到顶了。等窗口重置，或换模型（不同模型有独立额度），或换一个 Google 账号重新登录。`;
+      return `agy 订阅额度已用尽${model}：Antigravity 的 5 小时/每周配额到顶了。等窗口重置，或换模型（不同模型有独立额度），或去 cockpit-tools 切另一个车号。`;
     case "payment":
       return `agy 余额/额度不足（402）${model}：需要充值或换号。${tail}`;
     case "auth":
-      return `agy 登录态失效${model}：重新登录 Antigravity CLI（运行 agy 完成浏览器授权），再新开一轮。`;
+      return `agy 登录态失效${model}：去 cockpit-tools 重新切一次车号（写入系统凭据），再新开一轮。`;
     case "permission":
       return `agy 权限被拒（403）${model}：项目受限/需验证/需开账单，或该模型不在当前订阅档位。去 Google 账号侧确认订阅状态。`;
     case "model_not_found":
@@ -195,9 +233,9 @@ export function describeAgyFailure(f: AgyFailure): string {
     case "invalid_request":
       return `请求参数不合法（400）${model}：多为模型参数/工具定义不被支持。换模型或简化请求。`;
     case "network":
-      return `agy 与 Google 的连接中断${model}：确认网络/代理可用（如需代理请设 PI_AGY_PROXY），再重试。`;
+      return `agy 与 Google 的连接中断${model}：先确认代理正常（7897），再重试。`;
     case "local":
-      return `agy 本机环境异常${model}：检查 agy 的登录凭据或安装/锁文件（~/.gemini/antigravity-cli/updater/update.lock）。`;
+      return `agy 本机环境异常${model}：检查登录凭据（cockpit-tools 切号）或 agy 安装/锁文件。`;
     default:
       return `agy 报错：${f.raw}`;
   }
