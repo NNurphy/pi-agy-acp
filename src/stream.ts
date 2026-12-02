@@ -32,6 +32,7 @@ function watchAgyFailures(
   pid: number | undefined,
   onFailure: (failure: AgyFailure) => void,
   onDead?: () => void,
+  tailSink?: string[],
 ): () => void {
   if (!pid || process.env.PI_AGY_WATCH_LOG === "0") return () => {};
   let stopped = false;
@@ -87,6 +88,17 @@ function watchAgyFailures(
     stopped = true;
     if (timer) clearTimeout(timer);
   };
+}
+
+/** 超时且没有拿到任何错误行时，原样展示 agy 最近几行日志，不猜测原因。 */
+function describeTimeout(limitMs: number, tail: string[]): string {
+  const waited =
+    limitMs < 60_000 ? `${Math.round(limitMs / 1000)} 秒` : `${Math.round(limitMs / 60000)} 分钟`;
+  const head = `agy 已 ${waited} 没有返回结果，已中止本轮（agy 未通过 ACP 返回错误，也未写出错误行）。`;
+  const body = tail.length
+    ? `\nagy 日志最近 ${tail.length} 行（原样）：\n${tail.join("\n")}`
+    : "\n（agy 没有写出任何日志行）";
+  return head + body;
 }
 
 /** Last-resort guard against a turn that never settles. Not a failure detector. */
@@ -194,6 +206,8 @@ export function streamAgyAcp(
 
   let activeSession: AgySession | undefined;
   let timedOut = false;
+  /** 最近几行 agy 日志（原样），超时或异常时一并展示，避免"无信息下结论"。 */
+  const agyLogTail: string[] = [];
   let lastFailure: AgyFailure | undefined;
 
   void (async () => {
@@ -328,10 +342,15 @@ export function streamAgyAcp(
         const failure = new Promise<never>((_, reject) => {
           rejectFailure = reject;
         });
-        const stopWatch = watchAgyFailures(session.agyPid, (f) => {
-          lastFailure = f;
-          rejectFailure?.(new Error(describeAgyFailure(f)));
-        });
+        const stopWatch = watchAgyFailures(
+          session.agyPid,
+          (f) => {
+            lastFailure = f;
+            rejectFailure?.(new Error(describeAgyFailure(f)));
+          },
+          undefined,
+          agyLogTail,
+        );
         let rejectSafety: ((error: Error) => void) | undefined;
         const safety = new Promise<never>((_, reject) => {
           rejectSafety = reject;
@@ -345,11 +364,7 @@ export function streamAgyAcp(
             // best effort
           }
           rejectSafety?.(
-            new Error(
-              limitMs < 60_000
-                ? `agy 已 ${Math.round(limitMs / 1000)} 秒没有结果，主动中止以免永久挂起`
-                : `agy 已 ${Math.round(limitMs / 60000)} 分钟没有结果，主动中止以免永久挂起（已保留已收到的内容）`,
-            ),
+            new Error(describeTimeout(limitMs, agyLogTail)),
           );
         }, limitMs);
         safetyTimer.unref?.();

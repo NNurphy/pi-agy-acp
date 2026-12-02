@@ -66,6 +66,16 @@ test("marks non-retryable kinds", () => {
   );
 });
 
+test("keeps agy's original line verbatim in the message", () => {
+  const raw =
+    "E1202 21:11:16.967946    1942 errorreport.go:282] agent executor error: transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high";
+  const failure = classifyAgyLog(raw);
+  assert.ok(failure);
+  const message = describeAgyFailure(failure);
+  assert.ok(message.includes(failure.raw), "message must quote agy's own line");
+  assert.ok(message.startsWith("agy 原文："), "agy text comes first, interpretation second");
+});
+
 test("every kind produces a non-empty message that does not leak internals", () => {
   const kinds = [
     "capacity",

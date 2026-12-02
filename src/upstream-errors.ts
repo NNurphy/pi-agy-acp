@@ -203,8 +203,17 @@ export function classifyAgyLog(text: string): AgyFailure | undefined {
   return undefined;
 }
 
-/** 面向用户的处置建议。 */
+/**
+ * 面向用户的消息：**先给 agy 的原文**（原封不动），再给一句中文解读与处置。
+ * 解读只在拿到真实错误行时才产生；没有真实行时走 timeout 路径，不会凭空归类。
+ */
 export function describeAgyFailure(f: AgyFailure): string {
+  const hint = interpretAgyFailure(f);
+  return `agy 原文：${f.raw}
+→ ${hint}`;
+}
+
+function interpretAgyFailure(f: AgyFailure): string {
   const model = f.model ? `（模型 ${f.model}）` : "";
   const tail = f.retryable ? "可直接重试。" : "";
   switch (f.kind) {
