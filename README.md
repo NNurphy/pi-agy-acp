@@ -101,10 +101,10 @@ Modes are remembered per working directory and survive restarts.
 
 ## How failures are reported
 
-`agy` writes upstream failures to its own log and does **not** answer the ACP request, so a
-naive client waits forever. This extension tails the log file **belonging to the current
-agy child process**, reads only the bytes appended during the current turn, and reacts to
-one signal only: an **actual error line**.
+`agy` writes upstream failures to its own log and does not answer the ACP request. This
+extension tails the log file **belonging to the current agy child process**, reads only the
+bytes appended during the current turn, and reacts to one signal only: an **actual error
+line**.
 
 **Every message is verbatim first, interpretation second:**
 

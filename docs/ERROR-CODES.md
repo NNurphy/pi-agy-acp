@@ -67,20 +67,15 @@ Only lines emitted by agy's **real error paths** are considered:
 | `error_code=` / `error_description=` / `status=4xx` | `reconcile_summaries.go` |
 | `finishReason: SAFETY|RECITATION|…` | `cli_setting*` / telemetry |
 
-Two rules keep healthy turns alive:
+Additional rules:
 
-1. agy retries transient failures itself — a line containing `retrying` is ignored unless the
-   cause is persistent (capacity, quota, auth, permission, model-not-found).
-2. Monitoring output is never a turn failure, even when `triggered=true`: it is agy's own
-   safety evaluation, not an upstream error.
-
-> 2026-12-01: before this gate, `keyringAuth: loaded token`, `ChainedAuth: … via keyring` and
-> `Monitor … triggered=false` were classified as failures, which aborted good turns.
+- A line containing `retrying` is ignored unless the cause is persistent (capacity, quota,
+  auth, permission, model-not-found); agy retries transient failures itself.
+- Monitoring output is not a turn failure, even with `triggered=true`.
 
 ## Noise filtering
 
-A working `agy` writes thousands of lines that *look* like errors. They are ignored, or every
-turn would be treated as a failure:
+`agy` also writes lines that look like errors but are normal runtime output:
 
 | Pattern | Why it is noise |
 |---|---|

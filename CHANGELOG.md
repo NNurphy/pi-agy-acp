@@ -1,45 +1,37 @@
 # Changelog
 
-All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/),
-versioning follows [SemVer](https://semver.org/).
+All notable changes to this project.
+Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
+[SemVer](https://semver.org/).
 
 ## [0.2.0] - 2026-12-02
 
 ### Added
 
-- **Bounded auto-continue.** A turn that ends without finishing (transient upstream failure,
-  gate, empty reply) is re-sent automatically, up to `PI_AGY_AUTO_CONTINUE_MAX` times
-  (default 2), with the reason and an instruction to resume instead of restating the plan.
-  Disable with `PI_AGY_AUTO_CONTINUE=0`.
-- **Verbatim-first errors.** Every failure message now starts with agy's own log line,
-  unchanged, followed by one line of interpretation and advice. The interpretation never
-  invents a cause that agy did not report.
-- **Honest timeout message.** When a turn hits `PI_AGY_SAFETY_TIMEOUT` without any error line,
-  the message says so explicitly and prints the last agy log lines verbatim.
+- Auto-continue: a turn that ends without a result is re-sent up to
+  `PI_AGY_AUTO_CONTINUE_MAX` times (default 2), with the reason and an instruction to resume
+  from the breakpoint. Toggle with `PI_AGY_AUTO_CONTINUE`.
+- Failure messages quote agy's original log line first, followed by one line of
+  interpretation and a suggested next step.
+- Timeout messages state that agy returned no error, and include agy's most recent log lines.
+
+### Changed
+
+- Errors are detected only from agy's own error output: `errorreport.go` lines for
+  `streamGenerateContent`, `run.go` attempt failures without `retrying`, `agent executor
+  error`, `error_code=` / `status=4xx`, `finishReason`.
+- Background metadata calls (`loadCodeAssist`, `fetchUserInfo`, `fetchAvailableModels`,
+  `listExperiments`, `retrieveUserQuotaSummary`) do not affect a turn.
+- Monitoring, keyring, auth, boot and summary-reconcile output is ignored.
+- Noise matching is case-insensitive.
 
 ### Fixed
 
-- Classification only accepts **real error emitters** (`errorreport.go`, `run.go` attempt
-  failures, `agent executor error`, `error_code=` / `status=4xx`, `finishReason`). Safety
-  monitors, `llm_monitor`, `keyring`, `auth`, `boot` and summary-reconcile lines no longer
-  abort healthy turns.
-- Background metadata calls (`loadCodeAssist`, `fetchUserInfo`, `fetchAvailableModels`,
-  `listExperiments`, `retrieveUserQuotaSummary`) never count as turn failures — only
-  `streamGenerateContent` does.
-- agy's own transient retries (`… retrying`) are no longer pre-empted unless the cause is
-  persistent (capacity, quota, auth, permission, model-not-found).
-- Noise matching is case-insensitive.
-- Auto-continue reopens a dead agy session (resume + re-configure model/effort/mode) instead
-  of failing with `agy ACP session is not running`.
-- The safety-timer promise is recreated per attempt; the previous one could reject instantly
-  on the second attempt.
-
-### Notes
-
-- `PI_AGY_SAFETY_TIMEOUT` remains a last-resort guard against a turn that never settles. It
-  is not a failure detector and does not infer a cause.
+- Retries and continuations target a live agy session: if the child exited, the session is
+  reopened and model/effort/mode are re-applied.
+- The safety timer is created per attempt.
 
 ## [0.1.0] - 2026-11-25
 
-Initial public release: ACP bridge to the Antigravity CLI, model catalogue, per-directory
-execution modes, permission routing, structured error reporting.
+Initial release: ACP bridge to the Antigravity CLI, model catalogue, per-directory execution
+modes, permission routing, structured error reporting.
