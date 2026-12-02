@@ -376,6 +376,16 @@ export function streamAgyAcp(
           await new Promise((resolve) => setTimeout(resolve, waitMs));
           lastFailure = undefined;
           timedOut = false;
+          if (!session.alive) {
+            const reopened = await openSession(key, env, cwd, { tryResume: true });
+            session = reopened.session;
+            activeSession = session;
+            await session.configure({
+              model: model.id,
+              effort: effortFor(model, options?.reasoning),
+              mode: getMode(cwd, env),
+            });
+          }
           nextBlocks = [
             {
               type: "text",

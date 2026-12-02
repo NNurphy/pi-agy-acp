@@ -163,7 +163,11 @@ const NEVER_ERRORS = [
 /** agy retries transient failures itself; only persistent causes are worth aborting for. */
 const PERSISTENT = /No capacity available|RESOURCE_EXHAUSTED|quota_exceeded|invalid_grant|permission_denied|model_not_found/iu;
 
+/** Background metadata calls (user info, model list, project info) never fail a turn. */
+const BACKGROUND_ENDPOINT = /v1internal:(loadCodeAssist|fetchUserInfo|fetchAvailableModels|listExperiments|retrieveUserQuotaSummary)/iu;
+
 function isRealErrorLine(line: string): boolean {
+  if (BACKGROUND_ENDPOINT.test(line)) return false;
   if (NEVER_ERRORS.some((noise) => line.includes(noise))) return false;
   if (!ERROR_EMITTERS.some((re) => re.test(line))) return false;
   // "Run: attempt 3 failed (… EOF), retrying" — agy is still working, don't preempt it.
@@ -175,7 +179,7 @@ function meaningfulLines(text: string): string[] {
   return text
     .split(/\r?\n/u)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !NOISE.some((noise) => line.includes(noise)))
+    .filter((line) => line.length > 0 && !NOISE.some((noise) => line.toLowerCase().includes(noise.toLowerCase())))
     .filter((line) => isRealErrorLine(line));
 }
 
