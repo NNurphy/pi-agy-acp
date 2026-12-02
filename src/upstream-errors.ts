@@ -222,11 +222,11 @@ function interpretAgyFailure(f: AgyFailure): string {
     case "rate_limit":
       return `agy 被上游限流 429${model}：请求太密集。等 1–2 分钟再试，或换模型。`;
     case "quota":
-      return `agy 订阅额度已用尽${model}：Antigravity 的 5 小时/每周配额到顶了。等窗口重置，或换模型（不同模型有独立额度），或去 cockpit-tools 切另一个车号。`;
+      return `agy 订阅额度已用尽${model}：Antigravity 的 5 小时/每周配额到顶了。等窗口重置，或换模型（不同模型有独立额度），或换一个 Google 账号重新登录。`;
     case "payment":
       return `agy 余额/额度不足（402）${model}：需要充值或换号。${tail}`;
     case "auth":
-      return `agy 登录态失效${model}：去 cockpit-tools 重新切一次车号（写入系统凭据），再新开一轮。`;
+      return `agy 登录态失效${model}：重新登录 Antigravity CLI（运行 agy 完成浏览器授权），再新开一轮。`;
     case "permission":
       return `agy 权限被拒（403）${model}：项目受限/需验证/需开账单，或该模型不在当前订阅档位。去 Google 账号侧确认订阅状态。`;
     case "model_not_found":
@@ -246,9 +246,9 @@ function interpretAgyFailure(f: AgyFailure): string {
     case "invalid_request":
       return `请求参数不合法（400）${model}：多为模型参数/工具定义不被支持。换模型或简化请求。`;
     case "network":
-      return `agy 与 Google 的连接中断${model}：先确认代理正常（7897），再重试。`;
+      return `agy 与 Google 的连接中断${model}：确认网络/代理可用（如需代理请设 PI_AGY_PROXY），再重试。`;
     case "local":
-      return `agy 本机环境异常${model}：检查登录凭据（cockpit-tools 切号）或 agy 安装/锁文件。`;
+      return `agy 本机环境异常${model}：检查 agy 的登录凭据或安装/锁文件。`;
     default:
       return `agy 报错：${f.raw}`;
   }

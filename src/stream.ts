@@ -16,11 +16,10 @@ import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { agyLogDir, autoContinueEnabled as autoContinueOn, autoContinueMax, safetyTimeoutMs as safetyTimeoutFromConfig, watchAgyLog } from "./config.ts";
 
 const MODE_ENV = "PI_AGY_MODE";
-const AGY_LOG_DIR = join(homedir(), ".gemini", "antigravity-cli", "log");
 
 /**
  * agy swallows upstream failures: it writes them to its own log and never answers the
@@ -34,7 +33,7 @@ function watchAgyFailures(
   onDead?: () => void,
   tailSink?: string[],
 ): () => void {
-  if (!pid || process.env.PI_AGY_WATCH_LOG === "0") return () => {};
+  if (!pid || !watchAgyLog()) return () => {};
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
   let offset = -1; // -1 = not initialized yet; start from current EOF
@@ -42,7 +41,8 @@ function watchAgyFailures(
   const tick = () => {
     if (stopped) return;
     try {
-      const file = readdirSync(AGY_LOG_DIR)
+      const logDir = agyLogDir();
+      const file = readdirSync(logDir)
         .filter((name) => name.includes(`-${pid}.log`))
         .sort()
         .pop();
@@ -54,7 +54,7 @@ function watchAgyFailures(
         }
       } else {
         misses = 0;
-        const full = join(AGY_LOG_DIR, file);
+        const full = join(logDir, file);
         const size = statSync(full).size;
         if (offset < 0) {
           offset = size; // ignore everything logged before this turn
@@ -102,13 +102,8 @@ function describeTimeout(limitMs: number, tail: string[]): string {
 }
 
 /** Last-resort guard against a turn that never settles. Not a failure detector. */
-const SAFETY_TIMEOUT_ENV = "PI_AGY_SAFETY_TIMEOUT";
-const DEFAULT_SAFETY_TIMEOUT_S = 3600;
-
 function safetyTimeoutMs(): number {
-  const raw = process.env[SAFETY_TIMEOUT_ENV];
-  const n = raw === undefined ? DEFAULT_SAFETY_TIMEOUT_S : Number(raw);
-  return (Number.isFinite(n) && n > 0 ? n : DEFAULT_SAFETY_TIMEOUT_S) * 1000;
+  return safetyTimeoutFromConfig();
 }
 
 function emptyUsage(): AssistantMessage["usage"] {
@@ -333,9 +328,8 @@ export function streamAgyAcp(
       // One attempt = one ACP prompt guarded by the log watcher and the safety timer.
       // Auto-continue re-sends the turn when it ends without finishing (upstream hiccup,
       // a gate, an empty reply), so an unattended agent never waits forever.
-      const autoContinueEnabled = (process.env.PI_AGY_AUTO_CONTINUE ?? "1") !== "0";
-      const rawMax = Number(process.env.PI_AGY_AUTO_CONTINUE_MAX ?? 2);
-      const maxAttempts = Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 2;
+      const autoContinueEnabled = autoContinueOn();
+      const maxAttempts = autoContinueMax();
 
       const runAttempt = async (promptBlocks: typeof blocks) => {
         let rejectFailure: ((error: Error) => void) | undefined;

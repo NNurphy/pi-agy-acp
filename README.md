@@ -102,34 +102,40 @@ Modes are remembered per working directory and survive restarts.
 ## How failures are reported
 
 `agy` writes upstream failures to its own log and does **not** answer the ACP request, so a
-naive client waits forever. This extension tails that log for the current turn and maps
-agy's own error text onto Google's documented error codes
-([reference](https://ai.google.dev/gemini-api/docs/api-errors)):
+naive client waits forever. This extension tails the log file **belonging to the current
+agy child process**, reads only the bytes appended during the current turn, and reacts to
+one signal only: an **actual error line**.
 
-| Kind | Typical text | Meaning |
-|---|---|---|
-| `capacity` | `No capacity available for model X` | Model out of capacity (503) — not your quota |
-| `rate_limit` | `RESOURCE_EXHAUSTED`, `429` | Too many requests |
-| `quota` | `reached the quota limit … resume at …` | Subscription window exhausted |
-| `payment` | `payment_required` | Credits/billing |
-| `auth` | `Authentication required`, `invalid_grant` | Sign-in expired |
-| `permission` | `permission_denied`, project denied | Account/project restriction |
-| `model_not_found` | `model_not_found` | Model unavailable |
-| `context` | `prompt is too long` | Context limit |
-| `deadline` | `deadline_exceeded`, `504` | Upstream timeout |
-| `blocked` | `safety`, `recitation` | Content policy |
-| `malformed_output` | `malformed_tool_call` | Bad tool-call output |
-| `internal` | `api_error`, `500` | Server-side error |
-| `aborted` | `cancelled`, `499` | Cancelled |
-| `invalid_request` | `invalid_request`, `400` | Bad parameters |
-| `network` | `transport error`, `TLS handshake`, `EOF` | Connectivity |
-| `local` | `keyring`, `advisory lock` | Local environment |
+**Every message is verbatim first, interpretation second:**
 
-Each kind carries a retryable flag and a suggested next step. If a turn fails **after**
-producing text, the text is kept and the cause is appended, so you can continue instead of
-re-running the whole turn. Full details: [`docs/ERROR-CODES.md`](docs/ERROR-CODES.md).
+```
+agy 原文：E1202 21:11:16 errorreport.go:282] agent executor error: transport error
+          (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high
+→ agy 上游容量不足 503（模型 gemini-4-neon-high）：该模型当下没容量，不是你的配额用完。
+```
 
----
+If agy reports nothing and the turn hits the safety timeout, the message says exactly that
+and prints agy's last log lines unchanged — it never invents a cause.
+
+### What counts as an error
+
+| Accepted | Ignored |
+|---|---|
+| `errorreport.go` lines for `streamGenerateContent` | background calls (`loadCodeAssist`, `fetchUserInfo`, `fetchAvailableModels`, …) |
+| `run.go:…] Run: attempt N failed` (without `retrying`) | agy's own retries (`… retrying`) |
+| `agent executor error` | `Monitor …`, `llm_monitor.go` |
+| `error_code=` / `status=4xx` / `finishReason` | `keyring.go`, `auth.go`, `boot.go`, `reconcile_summaries.go` |
+
+Interpretations cover capacity, rate limit, subscription quota, payment, auth, permission,
+model-not-found, context length, deadline, policy block, malformed output, server errors,
+cancellation, bad requests, network and local environment. See
+[`docs/ERROR-CODES.md`](docs/ERROR-CODES.md).
+
+### Auto-continue
+
+A turn that ends without finishing is re-sent automatically (default 2 times), with the
+reason and "resume, do not restate the plan". Only retryable causes are retried; a dead agy
+session is reopened first. Configure with `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX`.
 
 ## Limitations
 

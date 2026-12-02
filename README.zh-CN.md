@@ -101,32 +101,36 @@ git clone https://github.com/NNurphy/pi-agy-acp.git ~/.pi/agent/extensions/pi-ag
 ## 故障提示
 
 `agy` 只把上游错误写进自己的日志、**不回 ACP 响应**，所以"只等协议"的客户端会一直挂着。
-本扩展会在本轮内尾随该日志，把 agy 的错误文本映射到 Google 官方错误码
-（[错误码表](https://ai.google.dev/gemini-api/docs/api-errors)）：
+本扩展尾随**当前 agy 子进程**的日志，只读本轮新增字节，并且**只对真实的错误行**反应。
 
-| 类别 | 典型原文 | 含义 |
-|---|---|---|
-| `capacity` | `No capacity available for model X` | 模型无容量（503），不是你的配额 |
-| `rate_limit` | `RESOURCE_EXHAUSTED`、`429` | 请求过密 |
-| `quota` | `reached the quota limit … resume at …` | 订阅窗口用尽 |
-| `payment` | `payment_required` | 余额/账单 |
-| `auth` | `Authentication required`、`invalid_grant` | 登录失效 |
-| `permission` | `permission_denied` | 账号/项目受限 |
-| `model_not_found` | `model_not_found` | 模型不可用 |
-| `context` | `prompt is too long` | 上下文超限 |
-| `deadline` | `deadline_exceeded`、`504` | 上游超时 |
-| `blocked` | `safety`、`recitation` | 内容策略 |
-| `malformed_output` | `malformed_tool_call` | 工具调用格式错误 |
-| `internal` | `api_error`、`500` | 服务端错误 |
-| `aborted` | `cancelled`、`499` | 已取消 |
-| `invalid_request` | `invalid_request`、`400` | 参数错误 |
-| `network` | `transport error`、`TLS handshake`、`EOF` | 连接问题 |
-| `local` | `keyring`、`advisory lock` | 本机环境 |
+**所有提示都是"原文在前、解读在后"：**
 
-每类都带"是否可重试"和建议动作。若某轮**已产出正文**后才失败，正文会保留并附上原因，
-可以直接回「继续」，不必整轮重跑。详见 [`docs/ERROR-CODES.md`](docs/ERROR-CODES.md)。
+```
+agy 原文：E1202 21:11:16 errorreport.go:282] agent executor error: transport error
+          (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high
+→ agy 上游容量不足 503（模型 gemini-4-neon-high）：该模型当下没容量，不是你的配额用完。
+```
 
----
+如果 agy 什么都没报、只撞上安全超时，消息会**明说"agy 没有返回错误"**，并原样附上最近几行
+日志——绝不凭空给出原因。
+
+### 什么才算错误
+
+| 认 | 不认 |
+|---|---|
+| `streamGenerateContent` 的 `errorreport.go` 行 | 后台调用（`loadCodeAssist` / `fetchUserInfo` / `fetchAvailableModels` …） |
+| `run.go:…] Run: attempt N failed`（不含 `retrying`） | agy 自己的重试（`… retrying`） |
+| `agent executor error` | `Monitor …`、`llm_monitor.go` |
+| `error_code=` / `status=4xx` / `finishReason` | `keyring.go`、`auth.go`、`boot.go`、`reconcile_summaries.go` |
+
+解读覆盖：容量 503、限流 429、订阅额度、余额、登录态、权限、模型不存在、上下文超限、超时、
+内容策略、生成结构错误、服务端错误、取消、参数错误、网络、本机环境。详见
+[`docs/ERROR-CODES.md`](docs/ERROR-CODES.md)。
+
+### 自动续跑
+
+回合异常结束时自动重发（默认 2 次），带"上次中断原因 + 从断点继续、不要重述计划"。只对可重试
+原因重试；agy 会话已退出会先重开。用 `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX` 控制。
 
 ## 限制
 

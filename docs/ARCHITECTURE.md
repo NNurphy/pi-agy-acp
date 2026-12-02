@@ -68,8 +68,21 @@ deliberate limitation: ACP has no way to import structured history.
 4. On a match: cancel the agy turn, then either keep the partial reply (with the cause
    appended) or fail the turn with a specific message.
 
-`PI_AGY_SAFETY_TIMEOUT` (default one hour) exists solely so a turn can never hang forever.
-It is not used to infer *why* something failed — that always comes from agy's own text.
+**Only real error emitters count.** A line must come from `errorreport.go` (for
+`streamGenerateContent`), `run.go` attempt failures (without `retrying`), `agent executor
+error`, `error_code=`/`status=4xx`, or a `finishReason`. Background metadata calls, safety
+monitors (`Monitor …`), `llm_monitor`, `keyring`, `auth`, `boot` and summary-reconcile output
+are ignored — they occur on healthy turns.
+
+`PI_AGY_SAFETY_TIMEOUT` (default one hour, per attempt) exists solely so a turn can never hang
+forever. It never infers *why* something failed: when it fires without any error line, the
+message says so and prints agy's last log lines verbatim.
+
+### Auto-continue
+
+A turn that ends without finishing is retried up to `PI_AGY_AUTO_CONTINUE_MAX` times (default
+2) when the cause is retryable. Before each retry the extension checks the agy session: if the
+child exited, it reopens the session (`session/load`) and re-applies model, effort and mode.
 
 ---
 

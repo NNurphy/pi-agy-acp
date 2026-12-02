@@ -1,5 +1,10 @@
 # Error codes
 
+**Design rule: verbatim first, interpretation second.** Every message the extension produces
+starts with agy's own log line, unchanged. The Chinese hint after `→` is an interpretation of
+*that line only*; nothing is inferred when agy reported nothing. If a turn ends without any
+error line, the message states that and prints agy's last log lines verbatim.
+
 `agy` reports upstream problems **only in its own log file**. It writes something like
 
 ```
@@ -107,6 +112,20 @@ The message is finalised as a normal reply (`stop`), not an error, so Pi does no
 whole turn.
 
 ---
+
+## Auto-continue
+
+A turn that ends without finishing is re-sent automatically:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `PI_AGY_AUTO_CONTINUE` | on | Re-send after a retryable failure |
+| `PI_AGY_AUTO_CONTINUE_MAX` | `2` | Maximum continuations per turn |
+
+The continuation prompt carries the previous reason and asks the agent to resume from where it
+stopped, without restating the plan. Non-retryable kinds (auth, permission, model-not-found,
+quota, payment, context, blocked) are not retried. If the agy session died, it is reopened
+(`session/load` + re-applying model/effort/mode) before the retry.
 
 ## Adding a kind
 
