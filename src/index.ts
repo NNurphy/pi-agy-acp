@@ -147,37 +147,81 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
         return;
       }
 
-      if (sub === "add") {
-        const id = await ctx.ui.input("账号 id", "例如 work");
-        if (!id) return;
-        const label = (await ctx.ui.input("显示名称", "例如 工作号")) || id;
-        const detected = currentAccountEmail();
-        const email = await ctx.ui.input(
-          detected ? "当前账号邮箱（已自动识别，直接回车用这个）" : "该账号的 Google 邮箱",
-          detected ?? "name@gmail.com",
-        );
-        const mode = await ctx.ui.select("出网方式", ["external（复用已有端口）", "managed（插件按需拉起）"]);
-        const port = Number(await ctx.ui.input("端口号", mode?.startsWith("managed") ? "7901" : "7890"));
-        const profile: AccountProfile = {
-          id: id.trim(),
-          label: label.trim(),
-          match: { email: email.trim() },
-          proxy: { mode: mode?.startsWith("managed") ? "managed" : "external", port },
+      if (sub === "add" || sub === "edit") {
+        const existing = sub === "edit" && argv[1] ? cfg.accounts.find((a) => a.id === argv[1]) : undefined;
+        if (sub === "edit" && !existing) return ctx.ui.notify(`未找到账号：${argv[1] ?? "(未指定)"}`, "error");
+        const ask = async (title: string, fallback: string): Promise<string> => {
+          const answer = await ctx.ui.input(fallback ? `${title}（回车使用 ${fallback}）` : title, fallback);
+          const value = (answer ?? "").trim();
+          return value || fallback;
         };
-        if (profile.proxy?.mode === "managed") {
-          const command = await ctx.ui.input("启动命令（空格分隔）", "mihomo -d <dir> -f <config.yaml>");
-          const cfgPath = await ctx.ui.input("该引擎的配置文件（用于校验节点）", "C:/path/to/egress.yaml");
-          const filter = await ctx.ui.input("节点过滤（url-test，可留空）", "Singapore");
-          profile.proxy.engine = { command: command.trim().split(/\s+/u), baseConfig: cfgPath.trim() };
-          if (filter.trim()) profile.proxy.selector = { type: "url-test", filter: filter.trim() };
+
+        const id = existing?.id ?? (await ask("账号 id", "work"));
+        if (!id) return;
+        const label = await ask("显示名称", existing?.label ?? id);
+
+        const detected = currentAccountEmail();
+        const emailFallback = existing?.match?.email ?? detected ?? "";
+        const email = await ask("该账号的 Google 邮箱", emailFallback);
+        if (!email) return ctx.ui.notify("邮箱不能为空：auto 模式靠它认出当前是哪个号", "error");
+
+        const modes = ["external｜用已在运行的端口", "managed｜插件按需拉起代理"];
+        const modeChoice =
+          (await ctx.ui.select("出网方式", modes)) ?? (existing?.proxy?.mode === "managed" ? modes[1] : modes[0]);
+        const managed = modeChoice.startsWith("managed");
+        const port = Number(await ask("端口号", String(existing?.proxy?.port ?? (managed ? 7901 : 7890))));
+
+        const profile: AccountProfile = { ...existing, id, label, match: { email }, proxy: { mode: managed ? "managed" : "external", port } };
+
+        if (managed) {
+          const sources = ["订阅链接（推荐）", "本地配置文件"];
+          const source = (await ctx.ui.select("节点从哪里来？", sources)) ?? sources[0];
+          let nodes: string[] = [];
+          if (source.startsWith("订阅")) {
+            const url = await ask("订阅链接", existing?.proxy?.subscriptionUrl ?? "https://...");
+            profile.proxy!.subscriptionUrl = url;
+            delete profile.proxy!.configFile;
+            const { listNodes } = await import("./egress-config.ts");
+            nodes = listNodes(profile.proxy!, id);
+            if (!nodes.length) {
+              ctx.ui.notify("订阅没拉到节点（保存后首次启动会重试）；建议确认链接是否能用 clash UA 取到 YAML", "warning");
+            }
+          } else {
+            const file = await ask("配置文件路径", existing?.proxy?.configFile ?? "C:/path/to/config.yaml");
+            profile.proxy!.configFile = file;
+            delete profile.proxy!.subscriptionUrl;
+            const { listNodes } = await import("./egress-config.ts");
+            nodes = listNodes(profile.proxy!, id);
+          }
+
+          const picks = ["自动：选延迟最低的节点", "固定：指定一个节点", "不干预：用配置/订阅的默认"];
+          const pick = (await ctx.ui.select("这个账号用哪些节点？", picks)) ?? picks[0];
+          if (pick.startsWith("自动")) {
+            const keyword = await ask("自动挑选的节点关键词", existing?.proxy?.selector?.filter ?? "新加坡");
+            profile.proxy!.selector = { type: "url-test", filter: keyword };
+          } else if (pick.startsWith("固定")) {
+            if (!nodes.length) {
+              return ctx.ui.notify("没读到节点列表，无法固定节点。请先改用自动或确认订阅/配置可用。", "error");
+            }
+            const shown = nodes.slice(0, 60);
+            const chosen = await ctx.ui.select("选一个节点", shown);
+            if (!chosen) return;
+            profile.proxy!.selector = { type: "select", node: chosen };
+          } else {
+            delete profile.proxy!.selector;
+          }
         }
+
         const problems = validateProfile(profile);
-        if (problems.length) {
-          ctx.ui.notify(`未保存，存在问题：\n- ${problems.join("\n- ")}`, "error");
-          return;
-        }
-        const file = saveAccounts({ ...cfg, accounts: [...cfg.accounts.filter((a) => a.id !== profile.id), profile] });
-        ctx.ui.notify(`已保存 ${profile.id} → ${file}`, "info");
+        if (problems.length) return ctx.ui.notify(`未保存，存在问题：\n- ${problems.join("\n- ")}`, "error");
+        const { prepareManagedConfig } = await import("./egress-config.ts");
+        const plan = managed && profile.proxy ? prepareManagedConfig(id, profile.proxy.port, profile.proxy) : undefined;
+        if (plan?.errors.length) return ctx.ui.notify(`未保存：\n- ${plan.errors.join("\n- ")}`, "error");
+        const file = saveAccounts({ ...cfg, accounts: [...cfg.accounts.filter((a) => a.id !== id), profile] });
+        const notes = [`已保存 ${id} → ${file}`];
+        if (plan?.warnings.length) notes.push(...plan.warnings.map((w) => `注意：${w}`));
+        if (plan?.nodes.length) notes.push(`可用节点 ${plan.nodes.length} 个`);
+        ctx.ui.notify(notes.join("\n"), "info");
         return;
       }
 
@@ -209,36 +253,6 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
           return;
         }
         ctx.ui.notify("用法: /agy-account engine [status|install]", "error");
-        return;
-      }
-
-      if (sub === "edit") {
-        const id = argv[1];
-        if (!id) return ctx.ui.notify("用法: /agy-account edit <id>", "error");
-        const current = cfg.accounts.find((a) => a.id === id);
-        if (!current) return ctx.ui.notify(`未知账号: ${id}`, "error");
-        const label = (await ctx.ui.input("显示名称", current.label)) || current.label;
-        const email = (await ctx.ui.input("匹配邮箱", current.match?.email ?? "")) ?? current.match?.email ?? "";
-        const modes = ["external（复用已有端口）", "managed（插件按需拉起）"];
-        const modeChoice =
-          (await ctx.ui.select("出网方式", modes)) ?? (current.proxy?.mode === "managed" ? modes[1] : modes[0]);
-        const port = Number(
-          (await ctx.ui.input("端口号", String(current.proxy?.port ?? 7890))) ?? current.proxy?.port ?? 7890,
-        );
-        const updated: AccountProfile = {
-          ...current,
-          label: label.trim(),
-          match: { email: email.trim() },
-          proxy: { ...(current.proxy ?? { mode: "external", port }), mode: modeChoice.startsWith("managed") ? "managed" : "external", port },
-        };
-        if (updated.proxy?.mode === "managed" && !updated.proxy.engine?.command?.length) {
-          const command = (await ctx.ui.input("启动命令（空格分隔）", "mihomo -d <dir> -f <config.yaml>")) ?? "";
-          updated.proxy.engine = { command: command.trim().split(/\s+/u) };
-        }
-        const problems = validateProfile(updated);
-        if (problems.length) return ctx.ui.notify(`未保存，存在问题：\n- ${problems.join("\n- ")}`, "error");
-        const file = saveAccounts({ ...cfg, accounts: cfg.accounts.map((a) => (a.id === id ? updated : a)) });
-        ctx.ui.notify(`已更新 ${id} → ${file}（下一轮生效）`, "info");
         return;
       }
 
