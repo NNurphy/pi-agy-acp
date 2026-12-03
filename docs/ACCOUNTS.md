@@ -1,8 +1,8 @@
-# Account ↔ proxy binding (design)
+# Account ↔ proxy binding
 
-Status: **design, not implemented**. Scope: how one Pi model provider (`agy-acp`) can serve
-several Antigravity accounts, each with its own network egress, without touching anything
-else on the machine.
+Status: **implemented**. Scope: how one Pi model provider (`agy-acp`) serves several
+Antigravity accounts, each with its own network egress, without touching anything else on the
+machine.
 
 ---
 
@@ -215,25 +215,44 @@ matches at least one node) and refuses to save an unusable profile.
 
 ---
 
-## 11. Implementation plan
+## 11. Implementation status
 
-| Phase | Content | Touches |
+| Phase | Content | Status |
 |---|---|---|
-| 1 | Config schema + loader + account resolution (`auto` / `manual` / `none`) + per-account env injection (`external` mode only) | `src/config.ts`, `src/accounts.ts`, `src/stream.ts` |
-| 2 | `/agy-account` list/add/edit/remove/use + validation | `src/index.ts`, new `src/account-commands.ts` |
-| 3 | Managed egress: spawn/health/stop, refcount, account-change polling | new `src/egress.ts` |
-| 4 | `test` / `doctor`, docs, unit tests for resolution and lifecycle | `test/`, `docs/` |
-
-Phase 1–2 are usable on their own: a user can bind accounts to already-running ports without
-the plugin managing processes.
+| 1 | Config schema, resolution (`auto` / `manual` / `none`), per-account env injection | ✅ `src/accounts.ts`, `src/stream.ts` |
+| 2 | `/agy-account` list / use / add / edit / remove / stop + validation on save | ✅ `src/index.ts` |
+| 3 | Managed egress: start, health check, stop on account change, idle sweep, shutdown | ✅ `src/egress.ts` |
+| 4 | `test` / `doctor` / `engine install`, unit tests | ✅ `test/accounts.test.mjs` |
 
 ---
 
-## 12. Open questions
+## 12. Decisions
 
-1. **Egress binary.** `managed` mode needs a proxy engine (`mihomo` or compatible). Acceptable
-   to require it as a documented prerequisite, or should the plugin ship a downloader?
-2. **Node filter source.** `filter` matches names from `baseConfig`; if `baseConfig` only
-   references a subscription URL, the plugin must fetch it once to validate the filter.
-   Fetch-on-configure, or defer validation to first start?
-3. **Idle stop default.** 10 minutes is a guess; any preference?
+1. **The egress engine is not bundled.** Resolution order: `PI_AGY_EGRESS_BIN` → `mihomo` on
+   `PATH` → common install paths, including the core shipped with desktop proxy clients.
+   `/agy-account doctor` reports what was found; `/agy-account engine install` downloads a
+   release into `<state>/egress/bin/` after an explicit confirmation.
+2. **Node filters are validated when the profile is saved**, against the node names in the
+   referenced engine config. A filter that matches nothing is rejected.
+3. **Idle stop is 10 minutes**, configurable per profile via `idleStopMinutes`.
+
+## 13. Adding an account (step by step)
+
+1. Add the account in your account manager and switch to it. The OS keyring now holds that
+   account — the only thing agy reads.
+2. In Pi, run `/agy-account add`:
+   - account id (for example `work`)
+   - display name
+   - matched email — **prefilled with the account that is currently active**
+   - egress mode: `external` (a port that is already running) or `managed` (the plugin starts one)
+   - port
+   - for `managed`: the engine command, its config file, and an optional node filter
+3. The wizard validates before saving: port range, engine command, config file, node filter.
+4. The next session uses that account's egress; switching away stops a managed instance.
+
+Two things to know:
+
+- **Node selection lives in the engine config.** The profile's `selector` is used to validate
+  and describe the intent; actual routing follows the config the engine runs.
+- A managed engine config must not bind a DNS port that is already in use — otherwise the
+  engine resolves nothing and agy reports no usable models.

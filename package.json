@@ -1,6 +1,6 @@
 {
   "name": "pi-agy-acp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Pi extension that drives the Google Antigravity CLI (agy acp) as a model provider over ACP",
   "type": "module",
   "license": "MIT",

@@ -1,0 +1,346 @@
+/**
+ * Managed egress: start an egress engine on demand for one account, stop it when the account
+ * is no longer active, and never touch the machine's own proxy settings.
+ *
+ * Only the environment of the agy child process is modified (see `stream.ts`).
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { connect } from "node:net";
+import { request as httpRequest } from "node:http";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { AccountProfile } from "./accounts.ts";
+import { stateDir } from "./config.ts";
+
+interface Instance {
+  accountId: string;
+  port: number;
+  child?: ChildProcess;
+  /** true when the plugin started it (external ports are never stopped) */
+  owned: boolean;
+  lastUsed: number;
+}
+
+const instances = new Map<string, Instance>();
+
+export function proxyUrl(port: number): string {
+  return `http://127.0.0.1:${port}`;
+}
+
+/** A TCP listener is not proof of a working proxy: do a real CONNECT. */
+function proxyHealthy(port: number, timeoutMs = 4000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = httpRequest({
+      host: "127.0.0.1",
+      port,
+      method: "CONNECT",
+      path: "www.gstatic.com:443",
+      timeout: timeoutMs,
+    });
+    req.on("connect", (res) => {
+      res.socket?.destroy();
+      resolve(res.statusCode === 200);
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+    req.end();
+  });
+}
+
+function portOpen(port: number, timeoutMs = 600): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    const done = (ok: boolean) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+/** Known engine locations, including the core bundled with common desktop clients. */
+function engineCandidates(): string[] {
+  const list = [process.env.PI_AGY_EGRESS_BIN];
+  if (process.platform === "win32") {
+    const la = process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
+    list.push(
+      "mihomo",
+      join(la, "Programs", "Clash Verge", "verge-mihomo.exe"),
+      join(la, "Programs", "clash-verge", "verge-mihomo.exe"),
+      "C:/Programm/Clash Verge/verge-mihomo.exe",
+      "C:/Program Files/Clash Verge/verge-mihomo.exe",
+      join(stateDir(), "egress", "bin", "mihomo.exe"),
+    );
+  } else if (process.platform === "darwin") {
+    list.push("mihomo", "/opt/homebrew/bin/mihomo", "/usr/local/bin/mihomo",
+      "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo",
+      join(stateDir(), "egress", "bin", "mihomo"));
+  } else {
+    list.push("mihomo", "/usr/local/bin/mihomo", "/usr/bin/mihomo",
+      join(stateDir(), "egress", "bin", "mihomo"));
+  }
+  return list.filter(Boolean) as string[];
+}
+
+/**
+ * Resolve an egress binary. A profile may name one explicitly; otherwise the plugin reuses
+ * whatever is already installed on the machine (documented in docs/ACCOUNTS.md §13).
+ */
+function findOnPath(bin: string): string | null {
+  const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
+  for (const dir of (process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":")) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, bin + (bin.toLowerCase().endsWith(ext.toLowerCase()) ? "" : ext));
+      try {
+        if (existsSync(candidate)) return candidate;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveEngineBinary(command: string[] = []): string | null {
+  const preferred = command[0];
+  if (preferred) {
+    if (preferred.includes("/") || preferred.includes("\\")) {
+      if (existsSync(preferred)) return preferred;
+    } else {
+      const onPath = findOnPath(preferred);
+      if (onPath) return onPath;
+    }
+  }
+  for (const candidate of engineCandidates()) {
+    if (candidate.includes("/") || candidate.includes("\\")) {
+      if (existsSync(candidate)) return candidate;
+    } else {
+      const onPath = findOnPath(candidate);
+      if (onPath) return onPath;
+    }
+  }
+  return null;
+}
+
+/** Download a mihomo release into the plugin's state dir (opt-in from `/agy-account doctor`). */
+export async function installEngine(): Promise<{ path?: string; error?: string }> {
+  const platformMap: Record<string, string> = {
+    win32: process.arch === "arm64" ? "windows-arm64" : "windows-amd64",
+    darwin: process.arch === "arm64" ? "darwin-arm64" : "darwin-amd64",
+    linux: process.arch === "arm64" ? "linux-arm64" : "linux-amd64",
+  };
+  const key = platformMap[process.platform];
+  if (!key) return { error: `不支持的平台：${process.platform}` };
+  try {
+    const rel = await fetch("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!rel.ok) return { error: `获取内核版本失败：HTTP ${rel.status}` };
+    const data = (await rel.json()) as { assets?: Array<{ name: string; browser_download_url: string }> };
+    const assets = data.assets ?? [];
+    // Prefer the stable build ("-compatible" or plain "-v<ver>"), avoid per-Go-version variants.
+    const candidates = assets.filter((a) => a.name.includes(key));
+    const asset =
+      candidates.find((a) => a.name.includes("-compatible-")) ??
+      candidates.find((a) => /-v\d/.test(a.name) && a.name.endsWith(".gz")) ??
+      candidates.find((a) => /-v\d/.test(a.name) && a.name.endsWith(".zip"));
+    if (!asset) return { error: `该版本没有匹配 ${key} 的内核文件` };
+
+    // Node's fetch ignores HTTPS_PROXY; curl does, and every supported OS ships it.
+    const { execFileSync } = await import("node:child_process");
+    const proxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY;
+    const tmpFile = join(stateDir(), "egress", "download.tmp");
+    mkdirSync(join(stateDir(), "egress"), { recursive: true });
+    const curlArgs = ["-fsSL", "--max-time", "300", "-o", tmpFile, asset.browser_download_url];
+    if (proxy) curlArgs.unshift("-x", proxy);
+    try {
+      execFileSync("curl", curlArgs, { stdio: "ignore" });
+    } catch (curlError) {
+      try {
+        const res = await fetch(asset.browser_download_url, { signal: AbortSignal.timeout(180_000) });
+        if (!res.ok) return { error: `下载失败：HTTP ${res.status}` };
+        writeFileSync(tmpFile, Buffer.from(await res.arrayBuffer()));
+      } catch (fetchError) {
+        return {
+          error: `下载失败（${asset.name}）：curl=${(curlError as Error).message.slice(0, 120)}；fetch=${(fetchError as Error).message.slice(0, 120)}`,
+        };
+      }
+    }
+    const raw = readFileSync(tmpFile);
+    const dir = join(stateDir(), "egress", "bin");
+    mkdirSync(dir, { recursive: true });
+
+    let binary: Buffer;
+    if (asset.name.endsWith(".gz")) {
+      const { gunzipSync } = await import("node:zlib");
+      binary = gunzipSync(raw);
+    } else if (asset.name.endsWith(".zip")) {
+      const zipPath = join(dir, "download.zip");
+      writeFileSync(zipPath, raw);
+      const outDir = join(dir, "unzip");
+      mkdirSync(outDir, { recursive: true });
+      const { execFileSync } = await import("node:child_process");
+      if (process.platform === "win32") {
+        execFileSync("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${outDir}' -Force`], { stdio: "ignore" });
+      } else {
+        execFileSync("unzip", ["-o", zipPath, "-d", outDir], { stdio: "ignore" });
+      }
+      const extracted = readdirSync(outDir).find((f) => f.toLowerCase().startsWith("mihomo"));
+      if (!extracted) return { error: "压缩包中没有找到 mihomo 可执行文件" };
+      binary = readFileSync(join(outDir, extracted));
+    } else {
+      return { error: `不支持的内核包格式：${asset.name}` };
+    }
+
+    const name = process.platform === "win32" ? "mihomo.exe" : "mihomo";
+    const target = join(dir, name);
+    writeFileSync(target, binary);
+    if (process.platform !== "win32") chmodSync(target, 0o755);
+    // Sanity check: the downloaded binary must run.
+    const version = execFileSync(target, ["-v"], { encoding: "utf8", timeout: 10_000 }).trim();
+    return { path: target, version } as { path?: string; error?: string };
+  } catch (error) {
+    return { error: `下载内核失败：${(error as Error).message}` };
+  }
+}
+
+export interface EgressResult {
+  proxy?: string;
+  started: boolean;
+  error?: string;
+}
+
+/**
+ * Make sure the egress for this account is usable.
+ * - no proxy configured → ambient (no env change)
+ * - external → never starts anything, only checks reachability
+ * - managed → reuse a running instance, otherwise spawn the engine and wait for the port
+ */
+export async function ensureEgress(account: AccountProfile | undefined): Promise<EgressResult> {
+  const proxy = account?.proxy;
+  if (!proxy) return { started: false };
+  const port = proxy.port;
+
+  if (proxy.mode === "external") {
+    const healthy = await proxyHealthy(port);
+    if (!healthy && proxy.onFailure !== "ambient") {
+      return { started: false, error: `代理端口 ${port} 不可用（未监听或 CONNECT 失败；external 模式不会启动进程）` };
+    }
+    return { proxy: healthy ? proxyUrl(port) : undefined, started: false };
+  }
+
+  // managed
+  const existing = instances.get(account!.id);
+  if (existing) {
+    if (await proxyHealthy(port)) {
+      existing.lastUsed = Date.now();
+      return { proxy: proxyUrl(port), started: false };
+    }
+    if (existing.owned) {
+      // Ours but broken (e.g. started with a stale config): restart it.
+      stopEgress(account!.id);
+    }
+  }
+  if (await proxyHealthy(port)) {
+    // A healthy instance we did not start: reuse, never stop it.
+    instances.set(account!.id, { accountId: account!.id, port, owned: false, lastUsed: Date.now() });
+    return { proxy: proxyUrl(port), started: false };
+  }
+  if (await portOpen(port)) {
+    return { started: false, error: `端口 ${port} 已被占用但不是可用的代理（CONNECT 失败）` };
+  }
+
+  const command = proxy.engine?.command ?? [];
+  const resolved = resolveEngineBinary(command);
+  if (!command.length || !resolved) {
+    const msg = `找不到代理内核（engine.command=${JSON.stringify(command)}）。请自行安装，或运行 /agy-account doctor 查看如何让插件下载。`;
+    if (proxy.onFailure === "ambient") return { started: false, error: msg };
+    return { started: false, error: msg };
+  }
+
+  const [bin, ...args] = command;
+  let spawnError: Error | undefined;
+  const child = spawn(resolved || bin, args, { stdio: "ignore", windowsHide: true, detached: false });
+  child.on("error", (error) => {
+    spawnError = error as Error;
+  });
+  child.on("exit", () => {
+    const inst = instances.get(account!.id);
+    if (inst?.child === child) instances.delete(account!.id);
+  });
+
+  // Wait until the port is not only open but actually able to proxy: agy must not start
+  // before the egress can reach its endpoints, or it fails with an empty model catalogue.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if (spawnError) break;
+    if ((await portOpen(port)) && (await proxyHealthy(port))) {
+      // Give the engine a moment to finish warming rule-sets/DNS before agy starts using it.
+      await new Promise((r) => setTimeout(r, 3000));
+      instances.set(account!.id, { accountId: account!.id, port, child, owned: true, lastUsed: Date.now() });
+      return { proxy: proxyUrl(port), started: true };
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  try {
+    child.kill();
+  } catch {
+    /* ignore */
+  }
+  const reason = spawnError ? `启动失败：${spawnError.message}` : `端口 ${port} 在 10 秒内没有就绪`;
+  return { started: false, error: `代理内核${reason}（命令：${command.join(" ")}）` };
+}
+
+/** Stop the managed instance belonging to an account (no-op for external ports). */
+export function stopEgress(accountId: string): boolean {
+  const inst = instances.get(accountId);
+  if (!inst) return false;
+  instances.delete(accountId);
+  if (!inst.owned || !inst.child) return false;
+  try {
+    inst.child.kill();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function stopAllEgress(): string[] {
+  const stopped = [...instances.keys()].filter((id) => stopEgress(id));
+  return stopped;
+}
+
+/** Stop instances whose account is no longer active (called after resolving the account). */
+export function stopInactiveEgress(activeAccountId: string | undefined): string[] {
+  return [...instances.keys()].filter((id) => id !== activeAccountId && stopEgress(id));
+}
+
+export function egressStatus(): Array<{ accountId: string; port: number; owned: boolean; idleMs: number }> {
+  return [...instances.values()].map((i) => ({
+    accountId: i.accountId,
+    port: i.port,
+    owned: i.owned,
+    idleMs: Date.now() - i.lastUsed,
+  }));
+}
+
+/** Periodic idle sweep; call once per session start. */
+export function startIdleSweep(idleMinutes = 10): () => void {
+  const timer = setInterval(() => {
+    const limit = idleMinutes * 60_000;
+    for (const inst of [...instances.values()]) {
+      if (inst.owned && Date.now() - inst.lastUsed > limit) stopEgress(inst.accountId);
+    }
+  }, 60_000);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}

@@ -2,6 +2,36 @@ import { spawn } from "node:child_process";
 import { agyEnvironment, killProcessTree } from "./acp-client.ts";
 import { agyCommand } from "./config.ts";
 import { parseModelRows, type AgyModelRow } from "./model-catalog.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { stateDir } from "./config.ts";
+
+/** Last successful catalogue; seeds the provider at startup so `--model` resolves immediately. */
+function cacheFile(): string {
+  return join(stateDir(), "pi-agy-acp-models.json");
+}
+
+export function readModelsCache(): AgyModelRow[] {
+  try {
+    const file = cacheFile();
+    if (!existsSync(file)) return [];
+    const rows = JSON.parse(readFileSync(file, "utf8")) as AgyModelRow[];
+    return Array.isArray(rows) ? rows.filter((r) => r && typeof r.id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeModelsCache(rows: AgyModelRow[]): void {
+  try {
+    const file = cacheFile();
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(rows, null, 2)}
+`, "utf8");
+  } catch {
+    /* cache is best-effort */
+  }
+}
 
 let cache: { expires: number; value: Promise<AgyModelRow[]> } | undefined;
 
@@ -31,7 +61,8 @@ export function captureAgyModels(env: Record<string, string | undefined>, signal
   });
   cache = { expires: Date.now() + 60_000, value };
   value.then((rows) => {
-    if (!rows.length && cache?.value === value) cache = undefined;
+    if (rows.length) writeModelsCache(rows);
+    else if (cache?.value === value) cache = undefined;
   });
   return value;
 }

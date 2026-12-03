@@ -81,7 +81,10 @@ git clone https://github.com/NNurphy/pi-agy-acp.git ~/.pi/agent/extensions/pi-ag
 | `PI_AGY_SAFETY_TIMEOUT` | `3600` | 一轮超过这么多秒没有任何结果就放弃。这是防挂起的保险，**不是**故障判定。 |
 | `PI_AGY_WATCH_LOG` | `1` | 尾随 agy 日志以识别上游错误。`0` 关闭。 |
 | `PI_AGY_LOG_DIR` | `~/.gemini/antigravity-cli/log` | agy 写 `acp-server-*.log` 的目录。 |
-| `PI_AGY_STATE_DIR` | `<pi agent dir>/state` | `/agy-mode` 记住按目录设置的位置。 |
+| `PI_AGY_STATE_DIR` | `<pi agent dir>/state` | 账号档案、模式选择、模型缓存的存放位置。 |
+| `PI_AGY_ACCOUNTS_FILE` | `<state>/pi-agy-acp-accounts.json` | 账号档案文件。 |
+| `PI_AGY_ACCOUNT_SOURCE_FILE` | `~/.cockpit_tools/current_account.json` | `auto` 模式下读取当前账号邮箱的位置。 |
+| `PI_AGY_EGRESS_BIN` | 未设 | 出网内核路径；未设时按 `PATH` 与常见位置探测。 |
 
 ### 命令
 
@@ -93,6 +96,10 @@ git clone https://github.com/NNurphy/pi-agy-acp.git ~/.pi/agent/extensions/pi-ag
 | `/agy-mode accept-edits` | 自动改文件，命令仍询问 |
 | `/agy-mode auto` | 编辑与沙箱内命令自动执行 |
 | `/agy-mode reset` | 清除该目录的设置 |
+| `/agy-account` | 列出账号档案：出网方式、端口、实例状态 |
+| `/agy-account add` · `edit` · `remove` | 配置"账号用哪个出口"（保存前校验） |
+| `/agy-account use <id>` | 没有账号管理器时手动指定当前账号 |
+| `/agy-account test <id>` · `doctor` · `engine install` | 验证出口、检查前提、下载内核 |
 
 模式按**工作目录**记忆，重启后仍然有效。
 

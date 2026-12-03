@@ -14,6 +14,8 @@ import type { AcpToolCall, SessionUpdate } from "./acp-client.ts";
 import { type AgySession, getSession, openSession, rememberSession } from "./session.ts";
 import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
+import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
+import { ensureEgress, stopInactiveEgress } from "./egress.ts";
 import { classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -217,6 +219,16 @@ export function streamAgyAcp(
       const historyKey = historyHash(history);
 
       // Continue the agy session only if Pi's history is exactly what agy already has.
+      // Account → egress: only this agy child's environment changes.
+      const active = resolveActiveAccount(loadAccounts());
+      stopInactiveEgress(active.account?.id);
+      const egress = await ensureEgress(active.account);
+      if (egress.error && active.account?.proxy?.onFailure !== "ambient") throw new Error(egress.error);
+      if (egress.proxy) {
+        env.HTTPS_PROXY = egress.proxy;
+        env.HTTP_PROXY = egress.proxy;
+      }
+
       let session = getSession(key);
       let replay = false;
       if (!session || session.syncedLength !== history.length || session.syncedHash !== historyKey || session.cwd !== cwd) {

@@ -82,7 +82,10 @@ Every setting is optional; the plugin works with none of them.
 | `PI_AGY_SAFETY_TIMEOUT` | `3600` | Seconds before a turn with no result is abandoned. A guard against hanging, **not** a failure detector. |
 | `PI_AGY_WATCH_LOG` | `1` | Tail agy's own log to surface upstream errors. `0` disables. |
 | `PI_AGY_LOG_DIR` | `~/.gemini/antigravity-cli/log` | Where agy writes `acp-server-*.log`. |
-| `PI_AGY_STATE_DIR` | `<pi agent dir>/state` | Where `/agy-mode` remembers per-directory choices. |
+| `PI_AGY_STATE_DIR` | `<pi agent dir>/state` | Where profiles, mode choices and the model cache live. |
+| `PI_AGY_ACCOUNTS_FILE` | `<state>/pi-agy-acp-accounts.json` | Account profile file. |
+| `PI_AGY_ACCOUNT_SOURCE_FILE` | `~/.cockpit_tools/current_account.json` | Active account email used by the `auto` source. |
+| `PI_AGY_EGRESS_BIN` | unset | Egress engine binary; otherwise `mihomo` on `PATH` or a known install location. |
 
 ### Commands
 
@@ -94,6 +97,10 @@ Every setting is optional; the plugin works with none of them.
 | `/agy-mode accept-edits` | Apply file edits automatically, still ask for commands |
 | `/agy-mode auto` | Edits and sandboxed commands run automatically |
 | `/agy-mode reset` | Clear the folder override |
+| `/agy-account` | List account profiles: egress mode, port, instance status |
+| `/agy-account add` · `edit` · `remove` | Configure which egress an account uses (validated before saving) |
+| `/agy-account use <id>` | Select the active account when no account manager is present |
+| `/agy-account test <id>` · `doctor` · `engine install` | Check egress, check prerequisites, fetch an engine |
 
 Modes are remembered per working directory and survive restarts.
 

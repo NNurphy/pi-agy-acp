@@ -8,8 +8,14 @@ export const INSTALL_HINT =
   "or set PI_AGY_COMMAND to the executable.";
 
 export function agyEnvironment(env: Record<string, string | undefined>): Record<string, string> {
+  // Pi may pass a provider-scoped env. Letting its HOME/USERPROFILE through would point agy at
+  // another profile, where the OS keyring has no credential, and every turn fails as "sign in".
+  const callerEnv = { ...env };
+  for (const key of Object.keys(callerEnv)) {
+    if (/^(USERPROFILE|HOME)$/iu.test(key)) delete callerEnv[key];
+  }
   const merged: Record<string, string> = {};
-  for (const [key, value] of Object.entries({ ...process.env, ...env })) if (value !== undefined) merged[key] = value;
+  for (const [key, value] of Object.entries({ ...process.env, ...callerEnv })) if (value !== undefined) merged[key] = value;
   const home = agyHome(env);
   if (home) {
     for (const key of Object.keys(merged)) if (/^(USERPROFILE|HOME)$/iu.test(key)) delete merged[key];

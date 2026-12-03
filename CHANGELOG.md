@@ -4,6 +4,31 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- Account profiles: bind an account (matched by email) to a network egress port.
+- `/agy-account` command: `list` · `add` · `edit` · `remove` · `use` · `test` · `stop` · `doctor` · `engine`.
+- `external` egress: reuse a port that is already running (for example your proxy client).
+- `managed` egress: start the engine only when the account is active, stop it when the account
+  changes or after ten idle minutes, and stop it on shutdown.
+- Egress engine discovery: `PI_AGY_EGRESS_BIN` → `mihomo` on `PATH` → common install paths,
+  including the core shipped with desktop proxy clients. `/agy-account engine install`
+  downloads a release as an opt-in.
+- Profile validation before saving: port range, engine command, config file, and node filters.
+
+### Fixed
+
+- The provider-scoped environment Pi passes could override `HOME`/`USERPROFILE`, which made agy
+  read another profile's keyring and fail every turn as "not signed in".
+- A model list cached to disk seeds the provider at startup, so `--model provider/id` resolves
+  before discovery finishes.
+
+### Changed
+
+- Only models reported by `agy models` are listed.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
