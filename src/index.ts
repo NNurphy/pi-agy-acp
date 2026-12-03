@@ -161,81 +161,99 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
       if (sub === "add" || sub === "edit") {
         const existing = sub === "edit" && argv[1] ? cfg.accounts.find((a) => a.id === argv[1]) : undefined;
         if (sub === "edit" && !existing) return ctx.ui.notify(`未找到账号：${argv[1] ?? "(未指定)"}`, "error");
+
+        const plan = await import("./wizard-plan.ts");
+        const { detectAmbientPort, findFreePort, portInUse } = await import("./ports.ts");
+        const { listNodes, prepareManagedConfig } = await import("./egress-config.ts");
+
         const ask = async (title: string, fallback: string): Promise<string> => {
-          const answer = await ctx.ui.input(fallback ? `${title}（回车使用 ${fallback}）` : title, fallback);
-          const value = (answer ?? "").trim();
-          return value || fallback;
+          const answer = await ctx.ui.input(fallback ? `${title}（回车用 ${fallback}）` : title, fallback);
+          return (answer ?? "").trim() || fallback;
         };
 
-        const id = existing?.id ?? (await ask("账号 id", "work"));
+        const id = existing?.id ?? (await ask("账号 id（短名，用来在命令里指代它）", "work"));
         if (!id) return;
-        const label = await ask("显示名称", existing?.label ?? id);
+        const label = existing?.label ?? (await ask("显示名称", id));
 
-        const detected = currentAccountEmail();
-        const emailFallback = existing?.match?.email ?? detected ?? "";
-        const email = normalizeEmail(await ask("该账号的 Gmail（可只填 @ 前面的部分）", emailFallback));
-        if (!email.includes("@")) return ctx.ui.notify("还需要一个邮箱：auto 模式靠它认出当前是哪个号", "error");
+        // The mailbox defaults to the id the user just typed — never to whoever happens to be
+        // signed in on this machine.
+        const emailDefault = existing?.match?.email ?? plan.defaultEmail(id);
+        const email = normalizeEmail(await ask("该账号的 Gmail", emailDefault));
+        if (!email.includes("@")) return ctx.ui.notify("邮箱不能为空：auto 模式靠它认出当前是哪个号", "error");
 
-        const { detectAmbientPort, findFreePort, portInUse } = await import("./ports.ts");
         const ambient = existing?.proxy?.mode === "external" ? existing.proxy.port : detectAmbientPort();
-        const spare = findFreePort((ambient ?? 7890) + 1);
-        const modes = [
-          ambient
-            ? `沿用现在这个出口（127.0.0.1:${ambient}${portInUse(ambient) ? "，已在跑" : "，本机常用的"}）`
-            : "沿用现在这个出口（检测不到，请填端口）",
-          `插件替我起一个（空闲端口 ${spare}）`,
-          "换一个端口（自己填）",
-        ];
-        const modeChoice = (await ctx.ui.select("出口怎么来？", modes)) ?? modes[ambient ? 0 : 1];
-        let managed = !modeChoice.startsWith("沿用现在这个出口");
-        let port = Number(await ask("端口号", String(ambient ?? spare)));
-        if (modeChoice.startsWith("插件替我")) port = Number(await ask("端口号", String(spare)));
-        if (modeChoice.startsWith("换一个")) {
-          port = Number(await ask("端口号", String(existing?.proxy?.port ?? spare)));
-          managed = !portInUse(port);
+        const free = findFreePort((ambient ?? 7890) + 1);
+        const choices: Array<{ label: string; value: plan.PortChoice }> = [];
+        if (ambient) choices.push({ label: `沿用现在的出口 127.0.0.1:${ambient}（已在跑）`, value: "reuse" });
+        choices.push({ label: `插件起一个，用空闲端口 ${free}`, value: "managed" });
+        choices.push({ label: "我自己定端口", value: "custom" });
+        const picked = (await ctx.ui.select("出口怎么来？", choices.map((c) => c.label))) ?? choices[0]!.label;
+        const choice = choices.find((c) => c.label === picked)?.value ?? "reuse";
+
+        let typed: number | undefined;
+        if (choice === "custom") {
+          typed = Number(await ask("端口号", String(existing?.proxy?.port ?? free)));
         }
+        const portPlan = plan.planPorts(choice, ambient, free, typed);
+        let port = portPlan.port;
+        if (port === undefined) port = Number(await ask("端口号", String(free)));
+        let managed = choice !== "reuse" && (choice === "managed" || !portInUse(port));
         if (managed && portInUse(port)) {
           const next = findFreePort(port + 1);
           ctx.ui.notify(`端口 ${port} 已被占用，改用 ${next}`, "warning");
           port = next;
+          managed = true;
         }
 
-        const profile: AccountProfile = { ...existing, id, label, match: { email }, proxy: { mode: managed ? "managed" : "external", port } };
+        const profile: AccountProfile = {
+          ...existing,
+          id,
+          label,
+          match: { email },
+          proxy: { mode: managed ? "managed" : "external", port },
+        };
 
         if (managed) {
           const sources = ["订阅链接（推荐）", "本地配置文件"];
-          const source = (await ctx.ui.select("节点从哪里来？", sources)) ?? sources[0];
+          const source = (await ctx.ui.select("节点从哪里来？", sources)) ?? sources[0]!;
           let nodes: string[] = [];
           if (source.startsWith("订阅")) {
-            const url = await ask("订阅链接", existing?.proxy?.subscriptionUrl ?? "https://...");
+            const url = await ask("订阅链接", existing?.proxy?.subscriptionUrl ?? "");
+            if (!url) return ctx.ui.notify("没有订阅链接就没法自动取节点", "error");
             profile.proxy!.subscriptionUrl = url;
             delete profile.proxy!.configFile;
-            const { listNodes } = await import("./egress-config.ts");
             nodes = listNodes(profile.proxy!, id);
-            if (!nodes.length) {
-              ctx.ui.notify("订阅没拉到节点（保存后首次启动会重试）；建议确认链接是否能用 clash UA 取到 YAML", "warning");
-            }
+            if (!nodes.length) ctx.ui.notify("这次没取到节点（保存后首次启动会重试）", "warning");
           } else {
-            const file = await ask("配置文件路径", existing?.proxy?.configFile ?? "C:/path/to/config.yaml");
+            const file = await ask("配置文件路径", existing?.proxy?.configFile ?? "");
+            if (!file) return ctx.ui.notify("需要配置文件路径", "error");
             profile.proxy!.configFile = file;
             delete profile.proxy!.subscriptionUrl;
-            const { listNodes } = await import("./egress-config.ts");
             nodes = listNodes(profile.proxy!, id);
           }
 
-          const picks = ["代理自选：在这个范围里挑延迟最低的（推荐）", "固定：一直用我指定的那个节点"];
-          const pick = (await ctx.ui.select("这个账号用哪些节点？", picks)) ?? picks[0];
-          if (pick.startsWith("代理自选")) {
-            const keyword = await ask("自动挑选的节点关键词", existing?.proxy?.selector?.filter ?? "新加坡");
-            profile.proxy!.selector = { type: "url-test", filter: keyword };
-          } else if (pick.startsWith("固定")) {
-            if (!nodes.length) {
-              return ctx.ui.notify("没读到节点列表，无法固定节点。请先改用自动或确认订阅/配置可用。", "error");
-            }
-            const shown = nodes.slice(0, 60);
-            const chosen = await ctx.ui.select("选一个节点", shown);
+          const modes = ["代理自选：在我选的范围里挑延迟最低的（推荐）", "固定：一直用我指定的那个节点"];
+          const mode = (await ctx.ui.select("这个账号用哪些节点？", modes)) ?? modes[0]!;
+          const pinning = mode.startsWith("固定");
+
+          const keywords = plan.groupNodeKeywords(nodes);
+          let keyword: string | undefined;
+          if (keywords.length > 1) {
+            const options = [...keywords.map((k) => k.label), "不限，全部节点"];
+            const answer = await ctx.ui.select(pinning ? "先按地区缩小范围" : "在哪个范围里挑？", options);
+            if (answer && !answer.startsWith("不限")) keyword = keywords.find((k) => k.label === answer)?.value;
+          } else if (keywords.length === 1) {
+            keyword = keywords[0]!.value;
+          }
+
+          if (pinning) {
+            const candidates = plan.shortlist(plan.nodesMatching(nodes, keyword));
+            if (!candidates.length) return ctx.ui.notify("这个范围里没有节点，换一个范围或改用代理自选。", "error");
+            const chosen = candidates.length === 1 ? candidates[0]! : await ctx.ui.select("选一个节点", candidates);
             if (!chosen) return;
             profile.proxy!.selector = { type: "select", node: chosen };
+          } else if (keyword) {
+            profile.proxy!.selector = { type: "url-test", filter: keyword };
           } else {
             delete profile.proxy!.selector;
           }
@@ -243,23 +261,16 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
 
         const problems = validateProfile(profile);
         if (problems.length) return ctx.ui.notify(`未保存，存在问题：\n- ${problems.join("\n- ")}`, "error");
-        const { prepareManagedConfig } = await import("./egress-config.ts");
-        const plan = managed && profile.proxy ? prepareManagedConfig(id, profile.proxy.port, profile.proxy) : undefined;
-        if (plan?.errors.length) return ctx.ui.notify(`未保存：\n- ${plan.errors.join("\n- ")}`, "error");
+        const managedPlan = managed && profile.proxy ? prepareManagedConfig(id, profile.proxy.port, profile.proxy) : undefined;
+        if (managedPlan?.errors.length) return ctx.ui.notify(`未保存：\n- ${managedPlan.errors.join("\n- ")}`, "error");
         const savedTo = saveAccounts({ ...cfg, accounts: [...cfg.accounts.filter((a) => a.id !== id), profile] });
         const notes = [`已保存 ${id} → ${savedTo}`];
-        if (plan?.warnings.length) notes.push(...plan.warnings.map((w) => `注意：${w}`));
-        if (plan?.nodes.length) notes.push(`可用节点 ${plan.nodes.length} 个`);
+        if (managedPlan?.warnings.length) notes.push(...managedPlan.warnings.map((w) => `注意：${w}`));
+        if (managedPlan?.nodes.length) notes.push(`可用节点 ${managedPlan.nodes.length} 个`);
 
-        // A new user is usually still on the model they were using before. Tell them the exact
-        // next step, and offer to switch the model right here.
         const activeNow = (currentAccountEmail() ?? "").toLowerCase();
         if (activeNow && activeNow !== email.toLowerCase()) {
-          notes.push(
-            "",
-            `下一步：到 Cockpit 切到 ${email}，回到这里开一个新列，`,
-            "在模型列表里选 agy-acp 那一组（Gemini / Claude 都在里面），再提问。",
-          );
+          notes.push("", `下一步：到 Cockpit 切到 ${email}，回到这里开一个新列，`, "选 agy-acp 那一组模型，再提问。");
           ctx.ui.notify(notes.join("\n"), "info");
           return;
         }
@@ -280,6 +291,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
         ctx.ui.notify(notes.join("\n"), switched ? "info" : "warning");
         return;
       }
+
 
       if (sub === "test") {
         const id = argv[1];

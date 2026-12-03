@@ -9,7 +9,7 @@
  * would stop it from working — a port mismatch or a bound DNS port).
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readNodeNames, stateDirPath, type EgressConfig } from "./accounts.ts";
 
@@ -45,12 +45,22 @@ export function usableNodes(nodes: string[]): string[] {
   return nodes.filter((n) => n && !INFO_ENTRY.test(n));
 }
 
+/** Download the subscription only when the local copy is missing or stale (10 minutes). */
+function refreshSubscription(url: string, file: string): void {
+  try {
+    if (existsSync(file) && Date.now() - statSync(file).mtimeMs < 600_000) return;
+  } catch {
+    // fall through and fetch
+  }
+  fetchSubscription(url, file);
+}
+
 /** Nodes a user can choose from, for the wizard's "pin one node" step. */
 export function listNodes(egress: EgressConfig, accountId: string): string[] {
   if (egress.subscriptionUrl) {
     const file = join(accountDir(accountId), "subscription.yaml");
     try {
-      fetchSubscription(egress.subscriptionUrl, file);
+      refreshSubscription(egress.subscriptionUrl, file);
     } catch {
       return [];
     }
@@ -124,7 +134,7 @@ export function prepareManagedConfig(accountId: string, port: number, egress: Eg
     let nodes: string[] = [];
     try {
       const subFile = join(dir, "subscription.yaml");
-      fetchSubscription(egress.subscriptionUrl, subFile);
+      refreshSubscription(egress.subscriptionUrl, subFile);
       nodes = usableNodes(readNodeNames(subFile));
     } catch (error) {
       warnings.push(`订阅拉取失败（保存仍可继续，首次启动时会重试）：${(error as Error).message}`);
