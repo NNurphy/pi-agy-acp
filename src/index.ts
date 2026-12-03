@@ -45,7 +45,8 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
           },
         },
       },
-      models: AGY_MODELS,
+      // 空列表 = 只用 `agy models` 的实际结果，避免显示已下线的模型
+      models: [],
       async fetchModels({ signal }) {
         const models = buildModels(await captureAgyModels(process.env, signal));
         discovered = new Set(models.map((model) => model.id));
