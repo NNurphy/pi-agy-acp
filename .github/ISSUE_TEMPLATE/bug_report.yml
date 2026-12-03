@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in pi-agy-acp does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check [docs/SETUP.md](https://github.com/NNurphy/pi-agy-acp/blob/main/docs/SETUP.md)
+        and [docs/ERROR-CODES.md](https://github.com/NNurphy/pi-agy-acp/blob/main/docs/ERROR-CODES.md)
+        first — most failures are reported verbatim there.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The message Pi showed, copied as-is if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      placeholder: |
+        1. /agy-account add ...
+        2. ask a question with model ...
+        3. see ...
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Pi, Node.js, agy, OS, and this extension (`git describe --tags`).
+      placeholder: Pi 1.5.0 · Node 22.20 · agy 1.5.14 · Windows 11 · v0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: egress
+    attributes:
+      label: Egress mode
+      options:
+        - No profile configured
+        - external (reuse a running port)
+        - managed (plugin starts the engine)
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of /agy-acp-status and /agy-account
+      description: Remove anything personal first — account emails are matched by value, not needed.
+      render: text

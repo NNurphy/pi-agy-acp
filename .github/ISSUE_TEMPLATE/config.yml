@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup walkthrough
+    url: https://github.com/NNurphy/pi-agy-acp/blob/main/docs/SETUP.md
+    about: Install, sign-in, and a first verified turn
+  - name: Accounts and egress
+    url: https://github.com/NNurphy/pi-agy-acp/blob/main/docs/ACCOUNTS.md
+    about: How profiles, ports and node selection work
+  - name: Upstream error reference
+    url: https://github.com/NNurphy/pi-agy-acp/blob/main/docs/ERROR-CODES.md
+    about: What each agy error line means
