@@ -180,4 +180,69 @@ agy 原文：E1202 21:11:16 errorreport.go:282] agent executor error: transport 
 → agy 上游容量不足 503（模型 gemini-4-neon-high）：该模型当下没容量，不是你的配额用完。
 ```
 
-If agy reports nothing a
+If agy reports nothing and the turn hits the safety timeout, the message says exactly that and
+prints agy's last log lines unchanged — it never invents a cause.
+
+| Accepted | Ignored |
+|---|---|
+| `errorreport.go` lines for `streamGenerateContent` | background calls (`loadCodeAssist`, `fetchUserInfo`, `fetchAvailableModels`, …) |
+| `run.go:…] Run: attempt N failed` (without `retrying`) | agy's own retries (`… retrying`) |
+| `agent executor error` | `Monitor …`, `llm_monitor.go` |
+| `error_code=` / `status=4xx` / `finishReason` | `keyring.go`, `auth.go`, `boot.go`, `reconcile_summaries.go` |
+
+Interpretations cover capacity, rate limit, subscription quota, payment, auth, permission,
+model-not-found, context length, deadline, policy block, malformed output, server errors,
+cancellation, bad requests, network and local environment — see
+[docs/ERROR-CODES.md](docs/ERROR-CODES.md).
+
+A turn that ends without finishing is re-sent automatically (default 2 times), with the reason and
+"resume, do not restate the plan". Only retryable causes are retried; a dead agy session is reopened
+first. Configure with `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX`.
+
+## Limitations
+
+- Pi's own tools do not participate in an agy turn: agy runs its own agent loop with its own tools,
+  Pi only renders the result. To run Gemini with Pi's native tooling, use the Gemini API.
+- History hand-off is textual: agy cannot import structured Pi history over ACP. When a session
+  starts or branches, earlier turns are replayed as a transcript block.
+- One Antigravity account at a time (a single OS credential). Profiles switch *network exits*, not
+  signed-in accounts; swapping the account itself is done by whatever wrote the credential.
+- `agy acp` is documented but young; this extension is experimental and pins no agy version.
+- Not affiliated with Google. Your use of Antigravity is governed by Google's terms.
+
+## Development
+
+```bash
+npm test                                      # unit tests (node:test, no dependencies)
+pi -e ./src/index.ts --list-models | grep agy-acp
+```
+
+```
+src/config.ts          every environment input in one place
+src/acp-client.ts      ACP transport (spawn, JSON-RPC, env discipline)
+src/session.ts         Pi session ↔ agy session
+src/stream.ts          one turn → Pi stream events
+src/upstream-errors.ts error table and interpretation
+src/accounts.ts        profiles, active-account detection, validation
+src/egress.ts          on-demand engine lifecycle, health checks
+src/egress-config.ts   engine config generation from a subscription or a file
+src/ports.ts           what this machine uses / what is free
+src/wizard-plan.ts     setup defaults, node grouping (pure, tested)
+```
+
+Design notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
+Setup walkthrough: [docs/SETUP.md](docs/SETUP.md).
+
+## Documentation
+
+| File | Contents |
+|---|---|
+| [docs/SETUP.md](docs/SETUP.md) | Install, sign-in, a first verified turn |
+| [docs/ACCOUNTS.md](docs/ACCOUNTS.md) | Account ↔ egress binding: model, config format, decisions |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Process model, data flow, module map |
+| [docs/ERROR-CODES.md](docs/ERROR-CODES.md) | Upstream error table and what each one means |
+| [CHANGELOG.md](CHANGELOG.md) | Release history |
+
+## License
+
+MIT — see [LICENSE](LICENSE). Not affiliated with or endorsed by Google.
