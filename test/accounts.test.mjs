@@ -78,3 +78,11 @@ test("port helpers return usable numbers", async () => {
   const ambient = detectAmbientPort();
   assert.ok(ambient === undefined || (Number.isInteger(ambient) && ambient > 0 && ambient < 65_536));
 });
+
+test("a bare account name is completed to a Gmail address", async () => {
+  const { normalizeEmail } = await import("../src/accounts.ts");
+  assert.equal(normalizeEmail("someone"), "someone@gmail.com");
+  assert.equal(normalizeEmail(" someone "), "someone@gmail.com");
+  assert.equal(normalizeEmail("someone@other.com"), "someone@other.com");
+  assert.equal(normalizeEmail(""), "");
+});

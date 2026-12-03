@@ -7,7 +7,7 @@ import { describeTool, streamAgyAcp } from "./stream.ts";
 import type { PermissionOutcome, PermissionRequest } from "./acp-client.ts";
 import { skipPermissions } from "./config.ts";
 import { getMode, MODES, setMode } from "./mode.ts";
-import { accountsFile, currentAccountEmail, loadAccounts, resolveActiveAccount, saveAccounts, setManualAccount, validateProfile, type AccountProfile } from "./accounts.ts";
+import { accountsFile, currentAccountEmail, loadAccounts, normalizeEmail, resolveActiveAccount, saveAccounts, setManualAccount, validateProfile, type AccountProfile } from "./accounts.ts";
 import { egressStatus, proxyForAccount, resolveEngineBinary, startIdleSweep, stopEgress, stopAllEgress } from "./egress.ts";
 
 registerSessionResourceCleanup((sessionId) => forget(sessionId));
@@ -173,8 +173,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
 
         const detected = currentAccountEmail();
         const emailFallback = existing?.match?.email ?? detected ?? "";
-        let email = await ask("该账号的 Gmail（可只填 @ 前面的部分）", emailFallback);
-        if (email && !email.includes("@")) email = `${email}@gmail.com`;
+        const email = normalizeEmail(await ask("该账号的 Gmail（可只填 @ 前面的部分）", emailFallback));
         if (!email.includes("@")) return ctx.ui.notify("还需要一个邮箱：auto 模式靠它认出当前是哪个号", "error");
 
         const { detectAmbientPort, findFreePort, portInUse } = await import("./ports.ts");

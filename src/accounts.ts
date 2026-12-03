@@ -63,6 +63,16 @@ export interface AccountsFile {
 
 const EMPTY: AccountsFile = { version: 1, accountSource: "auto", accounts: [] };
 
+/**
+ * Accept the short form a user actually types: `someone` becomes `someone@gmail.com`. Antigravity
+ * accounts are Gmail accounts, so the domain is predictable.
+ */
+export function normalizeEmail(input: string): string {
+  const value = input.trim();
+  if (!value) return "";
+  return value.includes("@") ? value : `${value}@gmail.com`;
+}
+
 /** State directory used for profiles, generated configs and the model cache. */
 export function stateDirPath(): string {
   return stateDir();

@@ -21,7 +21,7 @@ function fromEnv(): number | undefined {
   return undefined;
 }
 
-/** Windows system proxy, e.g. `127.0.0.1:7897`. */
+/** Windows system proxy, e.g. `127.0.0.1:7890`. */
 function fromSystemProxy(): number | undefined {
   if (process.platform !== "win32") return undefined;
   try {
