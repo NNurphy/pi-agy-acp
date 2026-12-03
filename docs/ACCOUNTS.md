@@ -58,7 +58,7 @@ with `PI_AGY_ACCOUNTS_FILE`.
       "match": { "email": "me@example.com" },
       "proxy": {
         "mode": "external",          // reuse a port that is already running
-        "port": 7897
+        "port": 7890
       }
     },
     {
