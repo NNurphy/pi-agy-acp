@@ -8,7 +8,7 @@ import type { PermissionOutcome, PermissionRequest } from "./acp-client.ts";
 import { skipPermissions } from "./config.ts";
 import { getMode, MODES, setMode } from "./mode.ts";
 import { accountsFile, currentAccountEmail, loadAccounts, resolveActiveAccount, saveAccounts, setManualAccount, validateProfile, type AccountProfile } from "./accounts.ts";
-import { egressStatus, resolveEngineBinary, startIdleSweep, stopEgress, stopAllEgress } from "./egress.ts";
+import { egressStatus, proxyForAccount, resolveEngineBinary, startIdleSweep, stopEgress, stopAllEgress } from "./egress.ts";
 
 registerSessionResourceCleanup((sessionId) => forget(sessionId));
 
@@ -30,6 +30,17 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
   let discovered: Set<string> | undefined;
   let uiContext: ExtensionContext | undefined;
 
+  /**
+   * Listing models runs `agy models`, which needs a working proxy and reflects what the *current*
+   * Antigravity account can actually see. Route it through that account's egress so switching
+   * accounts also refreshes the visible catalog.
+   */
+  function modelEnv(): Record<string, string | undefined> {
+    const proxy = proxyForAccount(resolveActiveAccount(loadAccounts()).account);
+    if (!proxy) return process.env;
+    return { ...process.env, HTTPS_PROXY: proxy, HTTP_PROXY: proxy };
+  }
+
   pi.registerProvider(
     createProvider({
       id: PROVIDER_ID,
@@ -39,7 +50,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
         apiKey: {
           name: "agy sign-in",
           async check({ signal }) {
-            const rows = await captureAgyModels(process.env, signal);
+            const rows = await captureAgyModels(modelEnv(), signal);
             return rows.length ? { type: "oauth", source: "Antigravity CLI sign-in" } : undefined;
           },
           async resolve() {
@@ -50,7 +61,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
       // 空列表 = 只用 `agy models` 的实际结果，避免显示已下线的模型
       models: [],
       async fetchModels({ signal }) {
-        const models = buildModels(await captureAgyModels(process.env, signal));
+        const models = buildModels(await captureAgyModels(modelEnv(), signal));
         discovered = new Set(models.map((model) => model.id));
         return models;
       },
@@ -162,14 +173,33 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
 
         const detected = currentAccountEmail();
         const emailFallback = existing?.match?.email ?? detected ?? "";
-        const email = await ask("该账号的 Google 邮箱", emailFallback);
-        if (!email) return ctx.ui.notify("邮箱不能为空：auto 模式靠它认出当前是哪个号", "error");
+        let email = await ask("该账号的 Gmail（可只填 @ 前面的部分）", emailFallback);
+        if (email && !email.includes("@")) email = `${email}@gmail.com`;
+        if (!email.includes("@")) return ctx.ui.notify("还需要一个邮箱：auto 模式靠它认出当前是哪个号", "error");
 
-        const modes = ["external｜用已在运行的端口", "managed｜插件按需拉起代理"];
-        const modeChoice =
-          (await ctx.ui.select("出网方式", modes)) ?? (existing?.proxy?.mode === "managed" ? modes[1] : modes[0]);
-        const managed = modeChoice.startsWith("managed");
-        const port = Number(await ask("端口号", String(existing?.proxy?.port ?? (managed ? 7901 : 7890))));
+        const { detectAmbientPort, findFreePort, portInUse } = await import("./ports.ts");
+        const ambient = existing?.proxy?.mode === "external" ? existing.proxy.port : detectAmbientPort();
+        const spare = findFreePort((ambient ?? 7890) + 1);
+        const modes = [
+          ambient
+            ? `沿用现在这个出口（127.0.0.1:${ambient}${portInUse(ambient) ? "，已在跑" : "，本机常用的"}）`
+            : "沿用现在这个出口（检测不到，请填端口）",
+          `插件替我起一个（空闲端口 ${spare}）`,
+          "换一个端口（自己填）",
+        ];
+        const modeChoice = (await ctx.ui.select("出口怎么来？", modes)) ?? modes[ambient ? 0 : 1];
+        let managed = !modeChoice.startsWith("沿用现在这个出口");
+        let port = Number(await ask("端口号", String(ambient ?? spare)));
+        if (modeChoice.startsWith("插件替我")) port = Number(await ask("端口号", String(spare)));
+        if (modeChoice.startsWith("换一个")) {
+          port = Number(await ask("端口号", String(existing?.proxy?.port ?? spare)));
+          managed = !portInUse(port);
+        }
+        if (managed && portInUse(port)) {
+          const next = findFreePort(port + 1);
+          ctx.ui.notify(`端口 ${port} 已被占用，改用 ${next}`, "warning");
+          port = next;
+        }
 
         const profile: AccountProfile = { ...existing, id, label, match: { email }, proxy: { mode: managed ? "managed" : "external", port } };
 
@@ -194,9 +224,9 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
             nodes = listNodes(profile.proxy!, id);
           }
 
-          const picks = ["自动：选延迟最低的节点", "固定：指定一个节点", "不干预：用配置/订阅的默认"];
+          const picks = ["代理自选：在这个范围里挑延迟最低的（推荐）", "固定：一直用我指定的那个节点"];
           const pick = (await ctx.ui.select("这个账号用哪些节点？", picks)) ?? picks[0];
-          if (pick.startsWith("自动")) {
+          if (pick.startsWith("代理自选")) {
             const keyword = await ask("自动挑选的节点关键词", existing?.proxy?.selector?.filter ?? "新加坡");
             profile.proxy!.selector = { type: "url-test", filter: keyword };
           } else if (pick.startsWith("固定")) {
@@ -217,11 +247,38 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
         const { prepareManagedConfig } = await import("./egress-config.ts");
         const plan = managed && profile.proxy ? prepareManagedConfig(id, profile.proxy.port, profile.proxy) : undefined;
         if (plan?.errors.length) return ctx.ui.notify(`未保存：\n- ${plan.errors.join("\n- ")}`, "error");
-        const file = saveAccounts({ ...cfg, accounts: [...cfg.accounts.filter((a) => a.id !== id), profile] });
-        const notes = [`已保存 ${id} → ${file}`];
+        const savedTo = saveAccounts({ ...cfg, accounts: [...cfg.accounts.filter((a) => a.id !== id), profile] });
+        const notes = [`已保存 ${id} → ${savedTo}`];
         if (plan?.warnings.length) notes.push(...plan.warnings.map((w) => `注意：${w}`));
         if (plan?.nodes.length) notes.push(`可用节点 ${plan.nodes.length} 个`);
-        ctx.ui.notify(notes.join("\n"), "info");
+
+        // A new user is usually still on the model they were using before. Tell them the exact
+        // next step, and offer to switch the model right here.
+        const activeNow = (currentAccountEmail() ?? "").toLowerCase();
+        if (activeNow && activeNow !== email.toLowerCase()) {
+          notes.push(
+            "",
+            `下一步：到 Cockpit 切到 ${email}，回到这里开一个新列，`,
+            "在模型列表里选 agy-acp 那一组（Gemini / Claude 都在里面），再提问。",
+          );
+          ctx.ui.notify(notes.join("\n"), "info");
+          return;
+        }
+        const modelNames = AGY_MODELS.map((m) => `${m.name ?? m.id}`);
+        const wanted = await ctx.ui.select("现在就把这一列的模型切过去？（取消即保持你现在的模型）", [
+          ...modelNames,
+          "先不切，我自己在模型列表里选",
+        ]);
+        if (!wanted || wanted.startsWith("先不切")) {
+          notes.push("", "随时可以在模型列表里切到 agy-acp 的模型；/agy-account list 可查看档案。");
+          ctx.ui.notify(notes.join("\n"), "info");
+          return;
+        }
+        const target = AGY_MODELS.find((m) => (m.name ?? m.id) === wanted);
+        const model = target ? ctx.modelRegistry.find(PROVIDER_ID, target.id) : undefined;
+        const switched = model ? await pi.setModel(model) : false;
+        notes.push("", switched ? `已切到 ${wanted}，直接提问即可。` : "自动切换没成功，请在模型列表里手动选 agy-acp 的模型。");
+        ctx.ui.notify(notes.join("\n"), switched ? "info" : "warning");
         return;
       }
 

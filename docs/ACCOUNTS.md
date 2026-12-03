@@ -238,32 +238,29 @@ matches at least one node) and refuses to save an unusable profile.
 
 ## 13. Adding an account (step by step)
 
-1. Add the account in your account manager and switch to it. The OS keyring now holds that
-   account — the only thing agy reads.
-2. In Pi, run `/agy-account add` and answer:
+You can run this while you are still using some other model — nothing here changes your current
+model until you say so.
 
-| Prompt | What to enter |
+1. `/agy-account add`
+2. Answer the questions. Defaults are computed from your machine, not baked in:
+
+| Prompt | What happens |
 |---|---|
-| account id | a short name such as `work` |
-| display name | free text |
-| Google email | press Enter to accept the account that is currently active |
-| egress mode | `external` = a port that is already running · `managed` = the plugin starts one |
-| port | press Enter for the default (`7890` external, `7901` managed) |
-| node source (managed) | **subscription URL** (recommended) or a local config file |
-| node choice (managed) | auto: lowest latency among nodes matching a keyword · fixed: pick one node from the list · leave it to the config |
+| account id · display name | free text |
+| Gmail | press Enter to use the account that is logged in now; `name` alone is expanded to `name@gmail.com` |
+| how to reach the network | "reuse the exit that is already running (`127.0.0.1:<detected>`)" · "let the plugin start one on a free port" · "use another port I type" |
+| port | pre-filled with the detected port or the first free one; a port that is taken is never accepted for a plugin-started exit |
+| node source | **subscription URL** (recommended) or a local config file |
+| which nodes | **proxy picks the lowest-latency one in range** (default; asks for a keyword such as `新加坡`) or **pin one node** chosen from the list read out of the subscription |
 
-3. Before saving, the wizard checks: port range, source present, config file exists, and that
-   the chosen nodes exist in the subscription/config.
-4. `/agy-account test <id>` starts the egress (when managed) and probes the Antigravity
-   endpoint through it.
-5. To use it for real: switch to that account in your account manager, open a new column, pick
-   the `agy-acp` model and ask a question.
+3. The wizard then checks port range, that a source is present, that the config file exists, and
+   that the chosen node really exists — and it generates the engine config, so no YAML by hand.
+4. If the account you just added is the active one, the wizard offers to switch this session to an
+   `agy-acp` model right away. If it is not, it tells you to switch the account first.
+5. Asking a question needs no extra step after that. `/agy-account test <id>` re-checks the exit and
+   probes the Antigravity endpoint through it.
 
-Notes:
+The model list is captured through the **active account's** exit, so switching accounts also
+changes which models are listed — no restart needed to see that.
 
-- **Node selection is part of the profile.** For a subscription the plugin generates a small
-  config (proxy-provider + one group + catch-all rule), so "auto: 新加坡" or "fixed: <node>"
-  is what the engine actually uses.
-- A **local config file** is used as-is; the plugin only warns when its `mixed-port` differs
-  from the profile port or when it binds a DNS port that may already be taken.
-- `external` mode never starts or stops anything.
+`/agy-account remove <id>` deletes a profile; `/agy-account list` shows which one is in use.

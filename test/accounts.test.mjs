@@ -69,3 +69,12 @@ test("rejects an out-of-range port", () => {
   const problems = validateProfile({ id: "x", label: "X", proxy: { mode: "external", port: 99999 } });
   assert.ok(problems.some((p) => p.includes("端口")));
 });
+
+test("port helpers return usable numbers", async () => {
+  const { detectAmbientPort, findFreePort, portInUse } = await import("../src/ports.ts");
+  const free = findFreePort(49_500);
+  assert.ok(Number.isInteger(free) && free >= 49_500);
+  assert.equal(typeof portInUse(free), "boolean");
+  const ambient = detectAmbientPort();
+  assert.ok(ambient === undefined || (Number.isInteger(ambient) && ambient > 0 && ambient < 65_536));
+});

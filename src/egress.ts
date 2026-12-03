@@ -213,6 +213,18 @@ export async function installEngine(): Promise<{ path?: string; error?: string }
   }
 }
 
+/**
+ * The egress a profile would use right now, without starting anything. Used when the plugin only
+ * needs a working proxy for a quick command (listing models, probing), not a full session.
+ */
+export function proxyForAccount(account: AccountProfile | undefined): string | undefined {
+  if (!account?.proxy) return undefined;
+  const { mode, port } = account.proxy;
+  if (mode === "external") return proxyUrl(port);
+  const owned = instances.get(account.id);
+  return owned && owned.port === port && owned.child.exitCode === null ? proxyUrl(port) : undefined;
+}
+
 export interface EgressResult {
   proxy?: string;
   started: boolean;
