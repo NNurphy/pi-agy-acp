@@ -98,7 +98,7 @@ Every setting is optional; the plugin works with none of them.
 | `/agy-mode auto` | Edits and sandboxed commands run automatically |
 | `/agy-mode reset` | Clear the folder override |
 | `/agy-account` | List account profiles: egress mode, port, instance status |
-| `/agy-account add` · `edit` · `remove` | Configure which egress an account uses (validated before saving) |
+| `/agy-account add` · `edit` · `remove` | Configure which egress an account uses (subscription URL or config file; validated before saving) |
 | `/agy-account use <id>` | Select the active account when no account manager is present |
 | `/agy-account test <id>` · `doctor` · `engine install` | Check egress, check prerequisites, fetch an engine |
 

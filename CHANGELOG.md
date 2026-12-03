@@ -16,7 +16,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follo
 - Egress engine discovery: `PI_AGY_EGRESS_BIN` → `mihomo` on `PATH` → common install paths,
   including the core shipped with desktop proxy clients. `/agy-account engine install`
   downloads a release as an opt-in.
-- Profile validation before saving: port range, engine command, config file, and node filters.
+- Profile validation before saving: port range, a node source, and that the chosen nodes exist.
+- **Subscription URLs are first-class**: the plugin generates the engine config (proxy-provider
+  + one group + catch-all rule), so a user never has to hand-write one.
+- Node choice in the wizard: lowest-latency by keyword, one fixed node picked from the list, or
+  leave it to the config.
 
 ### Fixed
 

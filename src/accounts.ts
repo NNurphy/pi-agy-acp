@@ -8,8 +8,8 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
 import { stateDir } from "./config.ts";
+import { dirname, join } from "node:path";
 
 export type EgressMode = "external" | "managed";
 export type SelectorType = "url-test" | "select" | "fallback";
@@ -27,15 +27,19 @@ export interface EgressSelector {
 }
 
 export interface EgressEngine {
-  /** command line, e.g. ["mihomo", "-d", "<dir>", "-f", "<config>"] */
+  /** Advanced: a full command line. Usually omitted — the plugin builds it. */
   command?: string[];
-  /** config this engine runs; used for validation and documentation */
+  /** A config file the engine should run, used as-is. */
   baseConfig?: string;
 }
 
 export interface EgressConfig {
   mode: EgressMode;
   port: number;
+  /** managed: subscription URL; the plugin generates a config from it. */
+  subscriptionUrl?: string;
+  /** managed: an existing config file, used as-is. */
+  configFile?: string;
   engine?: EgressEngine;
   selector?: EgressSelector;
   /** minutes without any session before a managed instance is stopped */
@@ -58,6 +62,11 @@ export interface AccountsFile {
 }
 
 const EMPTY: AccountsFile = { version: 1, accountSource: "auto", accounts: [] };
+
+/** State directory used for profiles, generated configs and the model cache. */
+export function stateDirPath(): string {
+  return stateDir();
+}
 
 export function accountsFile(): string {
   return process.env.PI_AGY_ACCOUNTS_FILE || join(stateDir(), "pi-agy-acp-accounts.json");
@@ -153,7 +162,15 @@ export function resolveActiveAccount(config = loadAccounts()): ActiveAccount {
 export function readNodeNames(configPath: string): string[] {
   try {
     const text = readFileSync(configPath, "utf8");
-    return [...text.matchAll(/^\s*-\s*name:\s*["']?([^"'\n#]+)["']?\s*$/gmu)].map((m) => m[1].trim());
+    const names = new Set<string>();
+    for (const line of text.split(/\r?\n/u)) {
+      const block = /^\s*-\s*name:\s*["']?([^"'\n#]+)["']?\s*$/u.exec(line);
+      if (block) names.add(block[1].trim());
+      // Many providers emit flow style: `- { name: 'x', type: vless, ... }`
+      const flow = /^\s*-\s*\{\s*name:\s*("([^"]*)"|'([^']*)'|([^,}]+))/u.exec(line);
+      if (flow) names.add((flow[2] ?? flow[3] ?? flow[4] ?? "").trim());
+    }
+    return [...names].filter(Boolean);
   } catch {
     return [];
   }
@@ -181,27 +198,14 @@ export function validateProfile(profile: AccountProfile): string[] {
     problems.push("端口必须是 1-65535 的整数");
   }
   if (proxy.mode === "managed") {
-    if (!proxy.engine?.command?.length) problems.push("managed 模式需要 engine.command（启动命令）");
-    const cfg = proxy.engine?.baseConfig;
-    if (cfg) {
-      if (!existsSync(cfg)) {
-        problems.push(`baseConfig 不存在：${cfg}`);
-      } else if (proxy.selector) {
-        const nodes = readNodeNames(cfg);
-        if (!nodes.length) {
-          problems.push(`baseConfig 中找不到节点（- name: ...）：${cfg}`);
-        } else {
-          const sel = proxy.selector;
-          if (sel.type === "select" && sel.node && !nodes.some((n) => n === sel.node)) {
-            problems.push(`select.node "${sel.node}" 不在 baseConfig 的节点列表中`);
-          }
-          if (sel.type === "url-test" && sel.filter && !nodes.some((n) => matchesFilter(n, sel.filter))) {
-            problems.push(`filter "${sel.filter}" 没有匹配到任何节点`);
-          }
-          if (sel.type === "fallback" && sel.order?.length && !sel.order.some((n) => nodes.includes(n))) {
-            problems.push("fallback.order 中没有节点存在于 baseConfig");
-          }
-        }
+    const hasSource = Boolean(proxy.subscriptionUrl || proxy.configFile || proxy.engine?.baseConfig);
+    if (!hasSource) problems.push("managed 模式需要订阅链接或配置文件");
+    if (proxy.configFile && !existsSync(proxy.configFile)) problems.push(`配置文件不存在：${proxy.configFile}`);
+    const file = proxy.configFile ?? proxy.engine?.baseConfig;
+    if (file && existsSync(file) && proxy.selector?.type === "select" && proxy.selector.node) {
+      const nodes = readNodeNames(file);
+      if (nodes.length && !nodes.includes(proxy.selector.node)) {
+        problems.push(`节点「${proxy.selector.node}」不在配置里`);
       }
     }
   }

@@ -51,30 +51,18 @@ test("manual source uses the stored override", () => {
   assert.equal(resolveActiveAccount().source, "manual");
 });
 
-test("managed profile needs an engine command", () => {
+test("managed profile needs a subscription URL or a config file", () => {
   const problems = validateProfile({ id: "x", label: "X", proxy: { mode: "managed", port: 7901 } });
-  assert.ok(problems.some((p) => p.includes("engine.command")));
+  assert.ok(problems.some((p) => p.includes("订阅链接或配置文件")));
 });
 
-test("node filters are validated against the engine config", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agy-cfg-"));
-  const cfg = join(dir, "egress.yaml");
-  writeFileSync(cfg, "proxies:\n  - name: 新加坡01\n    type: ss\n  - name: 日本01\n    type: ss\n");
-  assert.deepEqual(readNodeNames(cfg), ["新加坡01", "日本01"]);
-
-  const ok = validateProfile({
+test("a missing config file is rejected", () => {
+  const problems = validateProfile({
     id: "x",
     label: "X",
-    proxy: { mode: "managed", port: 7901, engine: { command: ["mihomo"], baseConfig: cfg }, selector: { type: "url-test", filter: "新加坡" } },
+    proxy: { mode: "managed", port: 7901, configFile: "C:/nope/does-not-exist.yaml" },
   });
-  assert.deepEqual(ok, []);
-
-  const bad = validateProfile({
-    id: "x",
-    label: "X",
-    proxy: { mode: "managed", port: 7901, engine: { command: ["mihomo"], baseConfig: cfg }, selector: { type: "url-test", filter: "美国" } },
-  });
-  assert.ok(bad.some((p) => p.includes("没有匹配到任何节点")));
+  assert.ok(problems.some((p) => p.includes("配置文件不存在")));
 });
 
 test("rejects an out-of-range port", () => {

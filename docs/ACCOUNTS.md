@@ -240,19 +240,30 @@ matches at least one node) and refuses to save an unusable profile.
 
 1. Add the account in your account manager and switch to it. The OS keyring now holds that
    account — the only thing agy reads.
-2. In Pi, run `/agy-account add`:
-   - account id (for example `work`)
-   - display name
-   - matched email — **prefilled with the account that is currently active**
-   - egress mode: `external` (a port that is already running) or `managed` (the plugin starts one)
-   - port
-   - for `managed`: the engine command, its config file, and an optional node filter
-3. The wizard validates before saving: port range, engine command, config file, node filter.
-4. The next session uses that account's egress; switching away stops a managed instance.
+2. In Pi, run `/agy-account add` and answer:
 
-Two things to know:
+| Prompt | What to enter |
+|---|---|
+| account id | a short name such as `work` |
+| display name | free text |
+| Google email | press Enter to accept the account that is currently active |
+| egress mode | `external` = a port that is already running · `managed` = the plugin starts one |
+| port | press Enter for the default (`7890` external, `7901` managed) |
+| node source (managed) | **subscription URL** (recommended) or a local config file |
+| node choice (managed) | auto: lowest latency among nodes matching a keyword · fixed: pick one node from the list · leave it to the config |
 
-- **Node selection lives in the engine config.** The profile's `selector` is used to validate
-  and describe the intent; actual routing follows the config the engine runs.
-- A managed engine config must not bind a DNS port that is already in use — otherwise the
-  engine resolves nothing and agy reports no usable models.
+3. Before saving, the wizard checks: port range, source present, config file exists, and that
+   the chosen nodes exist in the subscription/config.
+4. `/agy-account test <id>` starts the egress (when managed) and probes the Antigravity
+   endpoint through it.
+5. To use it for real: switch to that account in your account manager, open a new column, pick
+   the `agy-acp` model and ask a question.
+
+Notes:
+
+- **Node selection is part of the profile.** For a subscription the plugin generates a small
+  config (proxy-provider + one group + catch-all rule), so "auto: 新加坡" or "fixed: <node>"
+  is what the engine actually uses.
+- A **local config file** is used as-is; the plugin only warns when its `mixed-port` differs
+  from the profile port or when it binds a DNS port that may already be taken.
+- `external` mode never starts or stops anything.

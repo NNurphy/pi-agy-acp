@@ -10,8 +10,8 @@ import { request as httpRequest } from "node:http";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { stateDirPath } from "./accounts.ts";
 import type { AccountProfile } from "./accounts.ts";
-import { stateDir } from "./config.ts";
 
 interface Instance {
   accountId: string;
@@ -76,15 +76,15 @@ function engineCandidates(): string[] {
       join(la, "Programs", "clash-verge", "verge-mihomo.exe"),
       "C:/Programm/Clash Verge/verge-mihomo.exe",
       "C:/Program Files/Clash Verge/verge-mihomo.exe",
-      join(stateDir(), "egress", "bin", "mihomo.exe"),
+      join(homedir(), ".pi", "agent", "state", "egress", "bin", "mihomo.exe"),
     );
   } else if (process.platform === "darwin") {
     list.push("mihomo", "/opt/homebrew/bin/mihomo", "/usr/local/bin/mihomo",
       "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo",
-      join(stateDir(), "egress", "bin", "mihomo"));
+      join(homedir(), ".pi", "agent", "state", "egress", "bin", "mihomo"));
   } else {
     list.push("mihomo", "/usr/local/bin/mihomo", "/usr/bin/mihomo",
-      join(stateDir(), "egress", "bin", "mihomo"));
+      join(homedir(), ".pi", "agent", "state", "egress", "bin", "mihomo"));
   }
   return list.filter(Boolean) as string[];
 }
@@ -158,8 +158,8 @@ export async function installEngine(): Promise<{ path?: string; error?: string }
     // Node's fetch ignores HTTPS_PROXY; curl does, and every supported OS ships it.
     const { execFileSync } = await import("node:child_process");
     const proxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY;
-    const tmpFile = join(stateDir(), "egress", "download.tmp");
-    mkdirSync(join(stateDir(), "egress"), { recursive: true });
+    const tmpFile = join(homedir(), ".pi", "agent", "state", "egress", "download.tmp");
+    mkdirSync(join(homedir(), ".pi", "agent", "state", "egress"), { recursive: true });
     const curlArgs = ["-fsSL", "--max-time", "300", "-o", tmpFile, asset.browser_download_url];
     if (proxy) curlArgs.unshift("-x", proxy);
     try {
@@ -176,7 +176,7 @@ export async function installEngine(): Promise<{ path?: string; error?: string }
       }
     }
     const raw = readFileSync(tmpFile);
-    const dir = join(stateDir(), "egress", "bin");
+    const dir = join(homedir(), ".pi", "agent", "state", "egress", "bin");
     mkdirSync(dir, { recursive: true });
 
     let binary: Buffer;
@@ -259,10 +259,21 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
     return { started: false, error: `端口 ${port} 已被占用但不是可用的代理（CONNECT 失败）` };
   }
 
-  const command = proxy.engine?.command ?? [];
+  // Build the command: an explicit one wins, otherwise engine binary + generated config.
+  let command = proxy.engine?.command ?? [];
+  if (!command.length) {
+    const { prepareManagedConfig } = await import("./egress-config.ts");
+    const plan = prepareManagedConfig(account!.id, port, proxy);
+    if (plan.errors.length) return { started: false, error: plan.errors.join("；") };
+    const binary = resolveEngineBinary();
+    if (!binary) {
+      return { started: false, error: "找不到代理内核。运行 /agy-account doctor 查看，或用 /agy-account engine install 下载。" };
+    }
+    command = [binary, "-d", join(stateDirPath(), "egress", account!.id), "-f", plan.configPath];
+  }
   const resolved = resolveEngineBinary(command);
   if (!command.length || !resolved) {
-    const msg = `找不到代理内核（engine.command=${JSON.stringify(command)}）。请自行安装，或运行 /agy-account doctor 查看如何让插件下载。`;
+    const msg = `找不到代理内核（命令：${command.join(" ") || "未配置"}）。请自行安装，或运行 /agy-account doctor 查看如何让插件下载。`;
     if (proxy.onFailure === "ambient") return { started: false, error: msg };
     return { started: false, error: msg };
   }

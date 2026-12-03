@@ -97,7 +97,7 @@ git clone https://github.com/NNurphy/pi-agy-acp.git ~/.pi/agent/extensions/pi-ag
 | `/agy-mode auto` | 编辑与沙箱内命令自动执行 |
 | `/agy-mode reset` | 清除该目录的设置 |
 | `/agy-account` | 列出账号档案：出网方式、端口、实例状态 |
-| `/agy-account add` · `edit` · `remove` | 配置"账号用哪个出口"（保存前校验） |
+| `/agy-account add` · `edit` · `remove` | 配置"账号用哪个出口"（支持订阅链接或配置文件；保存前校验） |
 | `/agy-account use <id>` | 没有账号管理器时手动指定当前账号 |
 | `/agy-account test <id>` · `doctor` · `engine install` | 验证出口、检查前提、下载内核 |
 
