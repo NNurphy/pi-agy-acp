@@ -137,6 +137,12 @@ A turn that ends without finishing is re-sent automatically (default 2 times), w
 reason and "resume, do not restate the plan". Only retryable causes are retried; a dead agy
 session is reopened first. Configure with `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX`.
 
+## Accounts and network egress
+
+One account is active at a time (agy keeps a single OS credential). Binding an account to its
+own egress port — and having the plugin start/stop that egress on demand — is specified in
+[`docs/ACCOUNTS.md`](docs/ACCOUNTS.md).
+
 ## Limitations
 
 - Pi's own tools do not participate in an agy turn: agy runs its own agent loop with its own
