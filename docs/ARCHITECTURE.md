@@ -29,6 +29,11 @@ the session, and the model picker. The extension translates between the two.
 | `src/model-catalog.ts` | `agy models` parsing, effort-variant grouping, Pi model metadata. |
 | `src/models.ts` | Runs `agy models` (with cache) — also the sign-in probe. |
 | `src/mode.ts` | Per-directory execution-mode overrides for `/agy-mode`. |
+| `src/accounts.ts` | Account profiles, active-account detection (`auto`/`manual`/`none`), profile validation, e-mail normalisation. |
+| `src/egress.ts` | On-demand egress lifecycle: binary discovery, spawn, CONNECT health check, idle sweep, shutdown, `proxyForAccount()`. |
+| `src/egress-config.ts` | Generates an engine config from a subscription URL (proxy-provider + group + catch-all), or validates a user's own file. |
+| `src/ports.ts` | Which port this machine uses now (env → system proxy → Clash config → listening) and which one is free. |
+| `src/wizard-plan.ts` | Pure setup defaults: mailbox from the id, port decisions, node names grouped into regions. Unit-tested. |
 
 ---
 

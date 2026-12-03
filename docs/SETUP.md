@@ -98,7 +98,7 @@ pi -e /path/to/pi-agy-acp/src/index.ts --list-models
 
 ---
 
-## 5. Optional: proxy
+## 5. Optional: per-account proxy
 
 If `agy` needs a proxy and the host process does not export one:
 
@@ -106,8 +106,19 @@ If `agy` needs a proxy and the host process does not export one:
 export PI_AGY_PROXY=http://127.0.0.1:7890
 ```
 
-`HTTPS_PROXY` / `HTTP_PROXY` already present in the environment take precedence — the
-plugin never overrides them.
+`HTTPS_PROXY` / `HTTP_PROXY` already present in the environment take precedence — the plugin never
+overrides them.
+
+When several Antigravity accounts need different exits, bind them per account instead:
+
+```bash
+/agy-account add      # guided: egress, port, node source, node choice
+/agy-account list     # which profile is active, which port it uses
+/agy-account test work
+```
+
+A profile can reuse a port that is already running (`external`) or have the plugin start one only
+while that account is active (`managed`). Details: [ACCOUNTS.md](ACCOUNTS.md).
 
 ---
 

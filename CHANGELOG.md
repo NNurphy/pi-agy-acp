@@ -8,30 +8,40 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follo
 
 ### Added
 
-- Account profiles: bind an account (matched by email) to a network egress port.
+- **Account profiles**: bind an Antigravity account (matched by email) to its own network egress.
 - `/agy-account` command: `list` · `add` · `edit` · `remove` · `use` · `test` · `stop` · `doctor` · `engine`.
 - `external` egress: reuse a port that is already running (for example your proxy client).
-- `managed` egress: start the engine only when the account is active, stop it when the account
-  changes or after ten idle minutes, and stop it on shutdown.
-- Egress engine discovery: `PI_AGY_EGRESS_BIN` → `mihomo` on `PATH` → common install paths,
-  including the core shipped with desktop proxy clients. `/agy-account engine install`
-  downloads a release as an opt-in.
-- Profile validation before saving: port range, a node source, and that the chosen nodes exist.
-- **Subscription URLs are first-class**: the plugin generates the engine config (proxy-provider
-  + one group + catch-all rule), so a user never has to hand-write one.
-- Node choice in the wizard: lowest-latency by keyword, one fixed node picked from the list, or
-  leave it to the config.
-
-### Fixed
-
-- The provider-scoped environment Pi passes could override `HOME`/`USERPROFILE`, which made agy
-  read another profile's keyring and fail every turn as "not signed in".
-- A model list cached to disk seeds the provider at startup, so `--model provider/id` resolves
-  before discovery finishes.
+- `managed` egress: start the engine only while the account is active, stop it when the account
+  changes, after ten idle minutes, or on shutdown.
+- Engine discovery: `PI_AGY_EGRESS_BIN` → `mihomo` on `PATH` → common install paths, including the
+  core shipped with desktop proxy clients; `/agy-account engine install` downloads one on request.
+- **Subscription URLs are first-class**: the engine config (proxy-provider, one group, one
+  catch-all rule) is generated, so no YAML has to be written by hand. A local config file is also
+  accepted and used as-is.
+- Node choice: lowest-latency inside a region (default), or one pinned node. Node names from a
+  subscription are grouped into regions (`新加坡 (6)`, `香港 (2)`, …) so every picker stays short.
+- Guided setup where each question is asked once and defaults come from the machine: the mailbox
+  defaults to `<account-id>@gmail.com`, the exit port is the one in use or the first free one.
+- `/agy-account test <id>` starts the egress and probes the Antigravity endpoint through it.
+- After saving a profile, the wizard offers to switch the current session to an `agy-acp` model.
+- Profiles are validated before saving: port range, node source, config file readability, and that a
+  pinned node exists.
 
 ### Changed
 
-- Only models reported by `agy models` are listed.
+- The model catalogue is captured through the **active account's** egress, so a different account can
+  also mean a different model list, and a stale catalogue no longer survives an account switch.
+
+### Fixed
+
+- The provider-scoped environment Pi passes could override `HOME`/`USERPROFILE`, which made agy read
+  another profile's keyring and fail every turn as "not signed in".
+- A port that was listening was treated as usable; the plugin now performs a CONNECT health check
+  before handing the proxy to agy.
+- A managed engine bound a DNS port that could collide with the host proxy; generated configs leave it
+  unset.
+- A model list cached to disk seeds the provider at startup, so `--model provider/id` resolves before
+  discovery finishes.
 
 ## [0.2.0] - 2026-12-02
 

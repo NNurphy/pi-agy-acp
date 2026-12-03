@@ -1,18 +1,36 @@
-# pi-agy-acp（中文）
+# pi-agy-acp
 
-把 **Google Antigravity CLI**（`agy acp`）接成 [Pi](https://pi.dev) 的模型供应商。
+[![ci](https://github.com/NNurphy/pi-agy-acp/actions/workflows/ci.yml/badge.svg)](https://github.com/NNurphy/pi-agy-acp/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![node](https://img.shields.io/badge/node-%E2%89%A522.19-brightgreen.svg)](package.json)
+[![status](https://img.shields.io/badge/status-experimental-orange.svg)](#限制)
 
-Antigravity 是 Google 的 agent 开发平台，它的 CLI 提供
-[ACP（Agent Client Protocol）](https://antigravity.google/docs/cli/acp) 服务。
-本扩展把该服务注册为 Pi 的 provider，于是你 Antigravity 账号可用的模型
-（Gemini、Claude 等）会像普通 provider 一样出现在 Pi 的模型列表里。
+把 **Google Antigravity CLI**（`agy acp`）接成 [Pi](https://pi.dev) 的模型供应商，于是你
+Antigravity 账号可用的模型（Gemini、Claude 等）会像普通 provider 一样出现在 Pi 的模型列表里。
 
 ```
 Pi  ──▶  pi-agy-acp  ──ACP（stdio 上的 JSON-RPC）──▶  agy acp  ──▶  Google
 ```
 
-**这不是反代**：没有中间人、不拦截不重签，请求由官方 `agy` 二进制自己发出，
-Pi 只做前端。
+**这不是反代**：没有中间人，不拦截不重签，请求由官方 `agy` 二进制自己发出，Pi 只做前端。
+
+English: [README.md](README.md)
+
+## 用它可以得到什么
+
+- **把 Antigravity 的模型搬进 Pi**：流式回复、工具调用内联渲染、思考档位、随时切换模型，
+  与原生 provider 的体验一致。
+- **一个账号一个出口**：每个 Antigravity 账号可以绑定自己的代理端口，账号活跃时插件自动拉起
+  该出口，账号切走后自动停掉。
+- **失败信息能读**：`agy` 报上游错误时，先原文、后解读，绝不倒过来；没跑完的一轮会自动续跑。
+- **按目录记模式**：`plan` / `accept-edits` / `auto`，按工作目录记忆，重启不丢。
+
+## 目录
+
+- [前置条件](#前置条件) · [安装](#安装) · [第一次使用](#第一次使用)
+- [账号与出网](#账号与出网) · [配置](#配置) · [命令](#命令)
+- [失败如何提示](#失败如何提示) · [限制](#限制)
+- [开发](#开发) · [文档](#文档) · [许可](#许可)
 
 ---
 
@@ -23,8 +41,6 @@ Pi 只做前端。
 | Pi | ≥ 1.5 |
 | Node.js | ≥ 22.19 |
 | Antigravity CLI（`agy`） | 已安装并已登录 |
-
-先装好 CLI 并登录：
 
 ```bash
 # macOS / Linux
@@ -58,10 +74,47 @@ git clone https://github.com/NNurphy/pi-agy-acp.git ~/.pi/agent/extensions/pi-ag
 }
 ```
 
-重启 Pi（或 `/reload`），然后 `pi --list-models | grep agy-acp` 验证。
+重启 Pi（或 `/reload`），然后验证：
+
+```bash
+pi --list-models | grep agy-acp
+```
 
 > 代码变更需要新的引擎进程：在 [pi-shell](https://github.com/NNurphy/pi-shell) 这类网页壳里，
 > 开一个新列或重启应用。
+
+## 第一次使用
+
+1. 先登录 `agy`（见上）——插件从不索取你的 Google 密码。
+2. 启动 Pi，在模型列表里选一个 `agy-acp` 模型。
+3. 直接提问。工具审批跟随 `/agy-mode` 的模式，不受你全局 agy 规则影响。
+
+单账号、且本机代理已经能连 Google 时，不需要任何配置。
+
+## 账号与出网
+
+`agy` 每个操作系统用户只保留**一份** OAuth 凭据，所以同一时刻只有一个账号是活跃的。插件补的是
+另一半：每个账号有自己的网络出口，出口跟着账号走。
+
+| 你的情况 | 需要配置什么 |
+|---|---|
+| 单账号，本机代理已经能用 | 什么都不用配 |
+| 多账号，各需要不同出口 | 每个账号一条档案 |
+| 出口只在用某个账号时才需要存在 | `managed`：插件按需拉起、用完停掉 |
+
+```bash
+/agy-account                 # 列出档案、端口，以及当前生效的是哪个
+/agy-account add             # 向导式配置，一个问题一个决定
+/agy-account test <id>       # 拉起出口，并经该出口探测 Antigravity 接口
+/agy-account remove <id>
+```
+
+向导接受**订阅链接**或**本地配置文件**，自己生成引擎配置（一个 proxy-provider、一个分组、
+一条兜底规则）；节点可以「在某个地区里挑延迟最低」，也可以「固定某一个」——节点列表直接来自
+你的订阅。端口和邮箱都从你这台机器的现状推出来，不是别人定的默认值。
+
+关于这套模型的全部细节——配置文件格式、如何识别当前账号、为什么两个账号不能同时跑、出口
+失败时怎么办——见 [docs/ACCOUNTS.md](docs/ACCOUNTS.md)。
 
 ---
 
@@ -71,46 +124,46 @@ git clone https://github.com/NNurphy/pi-agy-acp.git ~/.pi/agent/extensions/pi-ag
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `PI_AGY_COMMAND` | 自动探测 | `agy` 可执行文件路径。自动探测顺序：平台常规安装位置 → `PATH` 上的 `agy`。 |
-| `PI_AGY_PROXY` | 未设 | 给 agy 子进程用的代理（如 `http://127.0.0.1:7890`）。仅在未设置 `HTTPS_PROXY`/`HTTP_PROXY` 时生效。 |
-| `PI_AGY_SKIP_PERMISSIONS` | `0` | `1` = 自动批准所有工具调用（`--dangerously-skip-permissions`）。只在受信目录使用。 |
+| `PI_AGY_COMMAND` | 自动探测 | `agy` 可执行文件路径。自动探测先看各平台常见安装位置，再用 `PATH` 里的 `agy`。 |
+| `PI_AGY_PROXY` | 未设 | 给 agy 子进程用的代理（`http://127.0.0.1:7890`）。仅在 `HTTPS_PROXY`/`HTTP_PROXY` 未设置时生效。 |
+| `PI_AGY_SKIP_PERMISSIONS` | `0` | `1` = 自动批准所有工具调用（`--dangerously-skip-permissions`）。只在可信工作区使用。 |
 | `PI_AGY_MODE` | agy 默认 | 执行模式：`default` / `accept-edits` / `auto` / `plan`。 |
-| `PI_AGY_HOME` | 未设 | agy 的独立 HOME，使全局 agy 规则/技能不生效。 |
-| `PI_AGY_AUTO_CONTINUE` | `1` | 回合异常结束时自动续跑（上游抖动/拦截/空回复），最多 N 次 |
-| `PI_AGY_AUTO_CONTINUE_MAX` | `2` | 每轮最多自动续跑次数（只对可重试原因） |
-| `PI_AGY_SAFETY_TIMEOUT` | `3600` | 一轮超过这么多秒没有任何结果就放弃。这是防挂起的保险，**不是**故障判定。 |
-| `PI_AGY_WATCH_LOG` | `1` | 尾随 agy 日志以识别上游错误。`0` 关闭。 |
-| `PI_AGY_LOG_DIR` | `~/.gemini/antigravity-cli/log` | agy 写 `acp-server-*.log` 的目录。 |
-| `PI_AGY_STATE_DIR` | `<pi agent dir>/state` | 账号档案、模式选择、模型缓存的存放位置。 |
+| `PI_AGY_HOME` | 未设 | 给 agy 一个隔离的 home，使全局 agy 规则/技能不生效。 |
+| `PI_AGY_AUTO_CONTINUE` | `1` | 一轮没跑完时自动续发，而不是直接停下。 |
+| `PI_AGY_AUTO_CONTINUE_MAX` | `2` | 每轮最多自动续跑次数；只对可重试的原因重试。 |
+| `PI_AGY_SAFETY_TIMEOUT` | `3600` | 一轮无结果多少秒后放弃。这是防挂死的兜底，**不是**故障检测器。 |
+| `PI_AGY_WATCH_LOG` | `1` | 跟踪 agy 自己的日志以暴露上游错误。`0` 关闭。 |
+| `PI_AGY_LOG_DIR` | `~/.gemini/antigravity-cli/log` | agy 写 `acp-server-*.log` 的位置。 |
+| `PI_AGY_STATE_DIR` | `<pi agent 目录>/state` | 档案、模式选择、模型缓存所在目录。 |
 | `PI_AGY_ACCOUNTS_FILE` | `<state>/pi-agy-acp-accounts.json` | 账号档案文件。 |
-| `PI_AGY_ACCOUNT_SOURCE_FILE` | `~/.cockpit_tools/current_account.json` | `auto` 模式下读取当前账号邮箱的位置。 |
-| `PI_AGY_EGRESS_BIN` | 未设 | 出网内核路径；未设时按 `PATH` 与常见位置探测。 |
+| `PI_AGY_ACCOUNT_SOURCE_FILE` | `~/.cockpit_tools/current_account.json` | `auto` 模式下用于识别当前账号的邮箱来源。 |
+| `PI_AGY_EGRESS_BIN` | 未设 | 代理内核路径；否则用 `PATH` 里的 `mihomo` 或已知安装位置。 |
 
-### 命令
+## 命令
 
 | 命令 | 说明 |
 |---|---|
-| `/agy-acp-status` | 查看 agy 是否可用、模型数量、活跃会话 |
-| `/agy-mode` | 查看当前目录的执行模式 |
-| `/agy-mode plan` | 只读规划：只出计划，不改文件、不执行命令 |
-| `/agy-mode accept-edits` | 自动改文件，命令仍询问 |
-| `/agy-mode auto` | 编辑与沙箱内命令自动执行 |
-| `/agy-mode reset` | 清除该目录的设置 |
-| `/agy-account` | 列出账号档案：出网方式、端口、实例状态 |
-| `/agy-account add` · `edit` · `remove` | 配置"账号用哪个出口"（支持订阅链接或配置文件；保存前校验） |
-| `/agy-account use <id>` | 没有账号管理器时手动指定当前账号 |
-| `/agy-account test <id>` · `doctor` · `engine install` | 验证出口、检查前提、下载内核 |
+| `/agy-acp-status` | agy 是否可达、报告了多少个模型、当前活跃会话 |
+| `/agy-mode` | 当前目录的执行模式 |
+| `/agy-mode plan` | 只读规划：出方案，不改文件、不执行命令 |
+| `/agy-mode accept-edits` | 自动应用文件改动，命令仍需确认 |
+| `/agy-mode auto` | 改动与沙箱内命令自动执行 |
+| `/agy-mode reset` | 清除目录级覆盖 |
+| `/agy-account` | 列出档案：出口方式、端口、实例状态 |
+| `/agy-account add` · `edit` · `remove` | 配置"账号用哪个出口"（订阅链接或配置文件；保存前校验） |
+| `/agy-account use <id>` | 没有账号管理器时，手动指定当前档案 |
+| `/agy-account test <id>` · `doctor` · `engine install` | 检查出口、检查前置条件、下载代理内核 |
 
-模式按**工作目录**记忆，重启后仍然有效。
+模式按工作目录记忆，重启后仍然有效。
 
 ---
 
-## 故障提示
+## 失败如何提示
 
-`agy` 只把上游错误写进自己的日志、**不回 ACP 响应**。
-本扩展尾随**当前 agy 子进程**的日志，只读本轮新增字节，并且**只对真实的错误行**反应。
+`agy` 把上游错误写进自己的日志，并且不回复这次 ACP 请求。本扩展跟踪**当前 agy 子进程自己的**
+日志文件，只读本轮新增的字节，且只认一个信号：**真正的错误行**。
 
-**所有提示都是"原文在前、解读在后"：**
+**每条消息都先原文、后解读：**
 
 ```
 agy 原文：E1202 21:11:16 errorreport.go:282] agent executor error: transport error
@@ -118,47 +171,67 @@ agy 原文：E1202 21:11:16 errorreport.go:282] agent executor error: transport 
 → agy 上游容量不足 503（模型 gemini-4-neon-high）：该模型当下没容量，不是你的配额用完。
 ```
 
-如果 agy 什么都没报、只撞上安全超时，消息会**明说"agy 没有返回错误"**，并原样附上最近几行
-日志——绝不凭空给出原因。
-
-### 什么才算错误
+如果 agy 什么都没报、而这一轮撞到了安全超时，消息会如实说这件事，并原样贴出 agy 最后几行日志
+——不会替你编一个原因。
 
 | 认 | 不认 |
 |---|---|
-| `streamGenerateContent` 的 `errorreport.go` 行 | 后台调用（`loadCodeAssist` / `fetchUserInfo` / `fetchAvailableModels` …） |
-| `run.go:…] Run: attempt N failed`（不含 `retrying`） | agy 自己的重试（`… retrying`） |
+| `errorreport.go` 中 `streamGenerateContent` 的错误行 | 后台调用（`loadCodeAssist`、`fetchUserInfo`、`fetchAvailableModels` 等） |
+| `run.go:…] Run: attempt N failed`（不带 `retrying`） | agy 自己的重试（`… retrying`） |
 | `agent executor error` | `Monitor …`、`llm_monitor.go` |
 | `error_code=` / `status=4xx` / `finishReason` | `keyring.go`、`auth.go`、`boot.go`、`reconcile_summaries.go` |
 
-解读覆盖：容量 503、限流 429、订阅额度、余额、登录态、权限、模型不存在、上下文超限、超时、
-内容策略、生成结构错误、服务端错误、取消、参数错误、网络、本机环境。详见
-[`docs/ERROR-CODES.md`](docs/ERROR-CODES.md)。
+覆盖的解读包括容量、限流、订阅额度、支付、认证、权限、模型不存在、上下文超长、超时、策略拦截、
+输出异常、服务端错误、取消、请求错误、网络与本地环境 —— 见
+[docs/ERROR-CODES.md](docs/ERROR-CODES.md)。
 
-### 自动续跑
-
-回合异常结束时自动重发（默认 2 次），带"上次中断原因 + 从断点继续、不要重述计划"。只对可重试
-原因重试；agy 会话已退出会先重开。用 `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX` 控制。
+一轮没跑完会自动重发（默认 2 次），附带原因和"继续，不要重述计划"。只有可重试的原因才重试；
+agy 会话已死会先重开。用 `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX` 调整。
 
 ## 限制
 
-- Pi 的工具**不参与** agy 的回合：agy 用自己的 agent loop 和自己的工具，Pi 只渲染结果。
-  想用 Pi 原生工具跑 Gemini，请使用 Gemini API。
-- 历史是**文本交接**：agy 无法通过 ACP 导入 Pi 的结构化历史；新会话或分支时，早期对话
-  会以 transcript 文本重放一次。
-- `agy acp` 虽有官方文档但仍年轻，本扩展为实验性质，不绑定具体 agy 版本。
+- Pi 自己的工具不参与 agy 的一轮：agy 跑它自己的 agent 循环和工具，Pi 只负责呈现结果。想在
+  Gemini 上用 Pi 原生工具，请用 Gemini API。
+- 历史靠文本交接：agy 无法通过 ACP 导入 Pi 的结构化历史。会话开始或分叉时，之前的轮次会作为
+  一段文本重放。
+- 同一时刻只能有一个 Antigravity 账号（系统级只有一份凭据）。档案切换的是*网络出口*，不是登录
+  账号；换账号本身由写入凭据的那个工具完成。
+- `agy acp` 有文档但很年轻；本扩展为实验性质，不锁定 agy 版本。
 - 与 Google 无关联。你对 Antigravity 的使用受 Google 条款约束。
 
 ## 开发
 
 ```bash
-npm test          # 错误分类器单测（node:test，无需依赖）
+npm test                                      # 单元测试（node:test，无依赖）
 pi -e ./src/index.ts --list-models | grep agy-acp
 ```
 
-结构：`src/config.ts`（所有环境输入）、`src/acp-client.ts`（ACP 传输）、
-`src/session.ts`（Pi 会话 ↔ agy 会话）、`src/stream.ts`（回合 → Pi 流事件）、
-`src/upstream-errors.ts`（错误表）。见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+```
+src/config.ts          所有环境输入集中在这里
+src/acp-client.ts      ACP 传输（spawn、JSON-RPC、环境变量纪律）
+src/session.ts         Pi 会话 ↔ agy 会话
+src/stream.ts          一轮对话 → Pi 流事件
+src/upstream-errors.ts 错误表与解读
+src/accounts.ts        档案、当前账号识别、校验
+src/egress.ts          出口内核的按需生命周期与健康检查
+src/egress-config.ts   从订阅或配置文件生成引擎配置
+src/ports.ts           本机在用什么端口 / 哪个端口空闲
+src/wizard-plan.ts     向导默认值与节点归组（纯函数，有测试）
+```
+
+设计说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
+配置走查：[docs/SETUP.md](docs/SETUP.md)。
+
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [docs/SETUP.md](docs/SETUP.md) | 安装、登录、验证第一次对话 |
+| [docs/ACCOUNTS.md](docs/ACCOUNTS.md) | 账号 ↔ 出口绑定：模型、配置格式、决策 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 进程模型、数据流、模块地图 |
+| [docs/ERROR-CODES.md](docs/ERROR-CODES.md) | 上游错误表与每条的含义 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本历史 |
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。与 Google 无关联、未获其背书。
+MIT —— 见 [LICENSE](LICENSE)。与 Google 无关联，也未获其背书。

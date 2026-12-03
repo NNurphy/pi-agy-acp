@@ -1,18 +1,20 @@
 {
   "name": "pi-agy-acp",
   "version": "0.3.0",
-  "description": "Pi extension that drives the Google Antigravity CLI (agy acp) as a model provider over ACP",
+  "description": "Pi extension: use the Google Antigravity CLI (agy acp) as a model provider over ACP",
   "type": "module",
   "license": "MIT",
   "keywords": [
-    "pi-package",
+    "pi",
     "pi-extension",
-    "antigravity",
-    "agy",
     "acp",
     "agent-client-protocol",
+    "agy",
+    "antigravity",
     "gemini",
-    "claude"
+    "claude",
+    "mihomo",
+    "multi-account"
   ],
   "files": [
     "src",
@@ -31,9 +33,17 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NNurphy/pi-agy-acp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/NNurphy/pi-agy-acp/issues"
+  },
+  "homepage": "https://github.com/NNurphy/pi-agy-acp#readme"
 }
