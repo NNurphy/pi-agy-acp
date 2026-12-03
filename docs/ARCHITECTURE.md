@@ -19,8 +19,8 @@ the session, and the model picker. The extension translates between the two.
 
 | File | Responsibility |
 |---|---|
-| `src/config.ts` | Every environment input: executable path, proxy, timeouts, state dir. No machine-specific constant anywhere else. |
-| `src/index.ts` | Registers the provider, routes agy's permission requests to Pi's UI, defines `/agy-acp-status` and `/agy-mode`. |
+| `src/config.ts` | Every environment input: executable path, proxy, timeouts, state dir. No machine-specific constant anywhere else — a port is either configured or detected at runtime (`src/ports.ts`). |
+| `src/index.ts` | Registers the provider, routes agy's permission requests to Pi's UI, defines `/agy-acp-status`, `/agy-mode` and `/agy-account`. |
 | `src/acp-client.ts` | ACP transport: spawn `agy acp`, JSON-RPC framing, permission round-trips, child-process cleanup. |
 | `src/session.ts` | One `AgySession` per Pi session: open/resume, model/effort/mode configuration, idle close, resume memory. |
 | `src/stream.ts` | One Pi turn = one ACP prompt. Converts `session/update` events into Pi stream events; classifies failures; decides whether a partial reply is kept. |
@@ -98,7 +98,17 @@ child exited, it reopens the session (`session/load`) and re-applies model, effo
 | `agy acp` child | One per Pi session; closed after ten minutes idle, on shutdown, or on failure |
 | Permission requests | Forwarded to Pi's UI while a turn streams |
 | `/agy-mode` overrides | Persisted per directory in `<pi agent dir>/state/pi-agy-acp-modes.json` |
-| Model list | Cached for 60 s; `agy models` also serves as the sign-in probe |
+| Model list | Cached for 60 s; `agy models` also serves as the sign-in probe. Captured through the active account's egress, so the catalogue matches the account |
+| Managed egress instance | One per account, shared by all Pi sessions; stopped on account change, after `idleStopMinutes` (default 10) without use, or on shutdown |
+
+---
+
+## Where the proxy fits in
+
+An `agy` child process inherits `HTTPS_PROXY`/`HTTP_PROXY` from its environment. With several
+accounts, that value is per-profile: `external` points at a port that is already running,
+`managed` points at an instance the plugin starts for that account. Nothing outside the child
+process is touched — see [ACCOUNTS.md](ACCOUNTS.md).
 
 ---
 

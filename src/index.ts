@@ -301,7 +301,25 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
         const { ensureEgress } = await import("./egress.ts");
         const result = await ensureEgress(account);
         if (result.error) return ctx.ui.notify(`失败: ${result.error}`, "error");
-        ctx.ui.notify(`${id} → ${result.proxy ?? "ambient"} 可用${result.started ? "（实例已启动）" : ""}`, "info");
+        const proxy = result.proxy ?? `http://127.0.0.1:${account.proxy.port}`;
+        let probe = "未检测";
+        try {
+          const { execFileSync } = await import("node:child_process");
+          const out = execFileSync(
+            "curl",
+            ["-s", "-o", "/dev/null", "-w", "%{http_code}", "-x", proxy, "--max-time", "15", "https://daily-cloudcode-pa.googleapis.com/"],
+            { encoding: "utf8", timeout: 20_000 },
+          ).trim();
+          probe = out === "000" ? "不通（连不上 Google 接口）" : `通（HTTP ${out}）`;
+        } catch {
+          probe = "探测失败";
+        }
+        ctx.ui.notify(
+          `${id} → ${proxy}
+实例: ${result.started ? "已启动" : "未新建（复用已有）"}
+agy 接口: ${probe}`,
+          probe.startsWith("通") ? "info" : "warning",
+        );
         return;
       }
 

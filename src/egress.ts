@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileS
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stateDirPath } from "./accounts.ts";
-import type { AccountProfile } from "./accounts.ts";
+import { loadAccounts, type AccountProfile } from "./accounts.ts";
 
 interface Instance {
   accountId: string;
@@ -74,7 +74,6 @@ function engineCandidates(): string[] {
       "mihomo",
       join(la, "Programs", "Clash Verge", "verge-mihomo.exe"),
       join(la, "Programs", "clash-verge", "verge-mihomo.exe"),
-      "C:/Programm/Clash Verge/verge-mihomo.exe",
       "C:/Program Files/Clash Verge/verge-mihomo.exe",
       join(homedir(), ".pi", "agent", "state", "egress", "bin", "mihomo.exe"),
     );
@@ -359,9 +358,10 @@ export function egressStatus(): Array<{ accountId: string; port: number; owned: 
 /** Periodic idle sweep; call once per session start. */
 export function startIdleSweep(idleMinutes = 10): () => void {
   const timer = setInterval(() => {
-    const limit = idleMinutes * 60_000;
+    const profiles = loadAccounts().accounts;
     for (const inst of [...instances.values()]) {
-      if (inst.owned && Date.now() - inst.lastUsed > limit) stopEgress(inst.accountId);
+      const minutes = profiles.find((a) => a.id === inst.accountId)?.proxy?.idleStopMinutes ?? idleMinutes;
+      if (inst.owned && Date.now() - inst.lastUsed > minutes * 60_000) stopEgress(inst.accountId);
     }
   }, 60_000);
   timer.unref?.();

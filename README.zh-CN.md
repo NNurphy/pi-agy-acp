@@ -111,7 +111,7 @@ pi --list-models | grep agy-acp
 
 向导接受**订阅链接**或**本地配置文件**，自己生成引擎配置（一个 proxy-provider、一个分组、
 一条兜底规则）；节点可以「在某个地区里挑延迟最低」，也可以「固定某一个」——节点列表直接来自
-你的订阅。端口和邮箱都从你这台机器的现状推出来，不是别人定的默认值。
+你的订阅。端口和邮箱都从你这台机器的现状推出来。
 
 关于这套模型的全部细节——配置文件格式、如何识别当前账号、为什么两个账号不能同时跑、出口
 失败时怎么办——见 [docs/ACCOUNTS.md](docs/ACCOUNTS.md)。
@@ -152,6 +152,7 @@ pi --list-models | grep agy-acp
 | `/agy-account` | 列出档案：出口方式、端口、实例状态 |
 | `/agy-account add` · `edit` · `remove` | 配置"账号用哪个出口"（订阅链接或配置文件；保存前校验） |
 | `/agy-account use <id>` | 没有账号管理器时，手动指定当前档案 |
+| `/agy-account stop <id>` | 立即停掉 managed 实例（档案保留） |
 | `/agy-account test <id>` · `doctor` · `engine install` | 检查出口、检查前置条件、下载代理内核 |
 
 模式按工作目录记忆，重启后仍然有效。

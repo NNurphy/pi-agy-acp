@@ -117,7 +117,7 @@ the account.
 The wizard takes either a **subscription URL** or a **local config file**, generates the engine
 config itself (a proxy-provider, one group, one catch-all rule), and lets you either let the proxy
 pick the lowest-latency node in a region or pin one node out of the subscription's own list. Ports
-and mailboxes are derived from your machine, not from a default someone else chose.
+and mailboxes are derived from your machine's current state.
 
 Everything about the model — configuration file format, how the active account is detected, why two
 accounts cannot run at the same time, what happens when the exit fails — is in
@@ -159,6 +159,7 @@ Every setting is optional.
 | `/agy-account` | List profiles: egress mode, port, instance status |
 | `/agy-account add` · `edit` · `remove` | Configure which egress an account uses (subscription URL or config file; validated before saving) |
 | `/agy-account use <id>` | Select the active account when no account manager is present |
+| `/agy-account stop <id>` | Stop a managed egress instance now (profiles are kept) |
 | `/agy-account test <id>` · `doctor` · `engine install` | Check the exit, check prerequisites, fetch an engine |
 
 Modes are remembered per working directory and survive restarts.

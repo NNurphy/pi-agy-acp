@@ -1,8 +1,7 @@
 # Account ↔ proxy binding
 
-Status: **implemented**. Scope: how one Pi model provider (`agy-acp`) serves several
-Antigravity accounts, each with its own network egress, without touching anything else on the
-machine.
+Scope: how one Pi model provider (`agy-acp`) serves several Antigravity accounts, each with its
+own network egress, without touching anything else on the machine.
 
 ---
 
@@ -47,8 +46,9 @@ with `PI_AGY_ACCOUNTS_FILE`.
 {
   "version": 1,
   // How the plugin learns which account is active:
-  //   "auto"    – detect a known account manager, else fall back to "manual"
+  //   "auto"    – read the account manager's state file, else fall back to "manual"
   //   "manual"  – the user selects with /agy-account use <id>
+  //   "none"    – never resolve (single-account behaviour, the default when no file exists)
   "accountSource": "auto",
 
   "accounts": [
@@ -57,7 +57,7 @@ with `PI_AGY_ACCOUNTS_FILE`.
       "label": "Personal",
       "match": { "email": "me@example.com" },
       "proxy": {
-        "mode": "external",          // reuse a port that is already running
+        "mode": "external",   // reuse a port that is already running
         "port": 7890
       }
     },
@@ -66,24 +66,33 @@ with `PI_AGY_ACCOUNTS_FILE`.
       "label": "Work account",
       "match": { "email": "work@example.com" },
       "proxy": {
-        "mode": "managed",           // plugin starts and stops this instance
+        "mode": "managed",              // the plugin starts and stops this instance
         "port": 7901,
-        "engine": {
-          "binary": "mihomo",        // or an absolute path
-          "baseConfig": "~/.config/agy-egress/base.yaml",
-          "healthCheck": { "url": "https://www.gstatic.com/generate_204", "interval": 300 }
-        },
+
+        // Node source: a subscription URL (the config is generated from it), or a config
+        // file that is used as-is. Either way the engine runs with
+        //   -d <state>/egress/<id> -f <config>
+        "subscriptionUrl": "https://example.com/subscribe?token=...",
+        // "configFile": "C:/Users/me/egress.yaml",
+
         "selector": {
-          "type": "url-test",        // url-test | select | fallback
-          "filter": "Singapore|SG",  // node name filter (substring or regex)
+          "type": "url-test",           // url-test | select | fallback
+          "filter": "Singapore",        // node names to consider (substring or regex:)
           "excludeFilter": "expire|traffic",
           "tolerance": 50
-        }
+        },
+
+        "idleStopMinutes": 10,          // stop after this long without sessions
+        "onFailure": "fail"             // "fail" (default) or "ambient" to fall back
       }
     }
   ]
 }
 ```
+
+An explicit `engine.command` can replace the generated command line; `engine.baseConfig` is the
+config file to validate a pinned node against when no `configFile` is given.
+
 
 Resolution order per session start:
 
@@ -93,7 +102,7 @@ Resolution order per session start:
 4. `managed` → ensure the instance on that port is running, then inject it.
 5. The child `agy acp` process gets that value; nothing else on the machine changes.
 
-Unknown account (not in the list) → no binding; use ambient proxy and log one line.
+Unknown account (not in the list) → no binding: the turn uses the ambient proxy of the host process.
 
 ---
 
@@ -103,7 +112,7 @@ Unknown account (not in the list) → no binding; use ambient proxy and log one 
 
 | Source | Mechanism | Notes |
 |---|---|---|
-| `auto` (default) | If `~/.cockpit_tools/current_account.json` exists, read its `email`; otherwise use `manual` | That file only contains `email` and `updated_at` |
+| `auto` (default) | If a known account-manager state file exists, read its `email`; otherwise use `manual` | Any tool that writes the same two fields (`email`, `updated_at`) works; the path is `PI_AGY_ACCOUNT_SOURCE_FILE` |
 | `manual` | `/agy-account use <id>` sets an override stored in the plugin's state | Works for any setup |
 | `none` | Never resolve; single-account behaviour (backward compatible) | Default when no config file exists |
 
@@ -121,7 +130,7 @@ is instance on :7901 healthy? ──yes──▶ inject env, done
    │no
    ▼
 spawn mihomo with a generated config (baseConfig + selector rules)
-   │  wait for the port + health check (timeout)
+   │  wait for the port, then a CONNECT health check (timeout)
    ▼
 inject env for this agy child
    │
@@ -134,17 +143,18 @@ stop the instance (grace period), remove temp config
 
 Details:
 
-- **Refcount by live sessions.** Two Pi sessions on the same account share one instance.
-- **Account change detection.** While an instance is running, poll the account source every
-  30 s (cheap file read). When the active account no longer maps to that instance → stop it.
+- **One instance per account.** Two Pi sessions on the same account share it; `lastUsed` is
+  refreshed whenever the instance is used.
+- **Account change.** Every turn re-resolves the active account; an instance whose account is no
+  longer the active one is stopped before the new turn starts.
 - **Idle stop.** No sessions and no activity for `idleStopMinutes` (default 10) → stop.
 - **Crash handling.** Instance exits unexpectedly → next session start respawns it; the
   failure is reported once, not silently retried in a loop.
 - **Port conflicts.** If the port is occupied by a foreign process, fail with a message that
   names the port; never kill an unknown process.
 
-Generated config is written to a temp file under the plugin's state dir and deleted on stop.
-The plugin never edits the user's own Clash/proxy configuration.
+The generated config lives under `<state>/egress/<account-id>/` and is regenerated when the
+profile changes. The plugin never edits the user's own Clash/proxy configuration.
 
 ---
 
@@ -181,7 +191,7 @@ and `regex:` forms are accepted, mirroring how the common proxy engines already 
 | Situation | Default | Alternative |
 |---|---|---|
 | Managed instance fails to start | **Fail closed**: refuse the turn with the reason (no silent egress change) | `"onFailure": "ambient"` to fall back to the host proxy |
-| Account resolves to an unknown id | Use ambient proxy, log once | `"onUnknown": "fail"` |
+| Account resolves to an unknown id | Use the ambient proxy | — |
 | Port busy | Fail with the port number | — |
 
 Fail-closed is the default because routing a work account through the wrong egress is worse
@@ -206,27 +216,17 @@ Running two accounts concurrently requires separate OS users or separate machine
 | `/agy-account add` | Guided setup: id → email → mode (external/managed) → port → node rule |
 | `/agy-account edit <id>` | Change any field; validates before writing |
 | `/agy-account remove <id>` | Delete; stops a managed instance first |
+| `/agy-account stop <id>` | Stop a managed instance now (profiles are kept) |
 | `/agy-account use <id>` | Manual source: make this the active account |
-| `/agy-account test <id>` | Start the egress, fetch the health URL through it, print latency + exit IP |
-| `/agy-account doctor` | Check prerequisites: egress binary present, ports free, config parses |
+| `/agy-account test <id>` | Start the egress, then probe the Antigravity endpoint through it and report the HTTP status |
+| `/agy-account doctor` | Report the profile file, whether an engine binary was found, and which instances are running |
 
 The wizard validates as it goes (port free, binary found, base config parses, node filter
 matches at least one node) and refuses to save an unusable profile.
 
 ---
 
-## 11. Implementation status
-
-| Phase | Content | Status |
-|---|---|---|
-| 1 | Config schema, resolution (`auto` / `manual` / `none`), per-account env injection | ✅ `src/accounts.ts`, `src/stream.ts` |
-| 2 | `/agy-account` list / use / add / edit / remove / stop + validation on save | ✅ `src/index.ts` |
-| 3 | Managed egress: start, health check, stop on account change, idle sweep, shutdown | ✅ `src/egress.ts` |
-| 4 | `test` / `doctor` / `engine install`, unit tests | ✅ `test/accounts.test.mjs` |
-
----
-
-## 12. Decisions
+## 11. Decisions
 
 1. **The egress engine is not bundled.** Resolution order: `PI_AGY_EGRESS_BIN` → `mihomo` on
    `PATH` → common install paths, including the core shipped with desktop proxy clients.
@@ -236,10 +236,9 @@ matches at least one node) and refuses to save an unusable profile.
    referenced engine config. A filter that matches nothing is rejected.
 3. **Idle stop is 10 minutes**, configurable per profile via `idleStopMinutes`.
 
-## 13. Adding an account (step by step)
+## 12. Adding an account (step by step)
 
-You can run this while you are still on your old model — nothing changes your current model until
-the last question.
+Setup does not change your current model until you confirm it at the end.
 
 1. `/agy-account add`
 2. Each question is asked once, and every default comes from this machine:

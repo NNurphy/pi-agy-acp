@@ -85,10 +85,10 @@ Or point Pi at a checkout anywhere:
 
 ```bash
 pi --list-models | grep agy-acp
-pi --model agy-acp/gemini-3.8-flash -p "Reply with OK only"
+pi --model agy-acp/<id-from-that-list> -p "Reply with OK only"
 ```
 
-Expected: ten-ish `agy-acp/...` rows, then `OK`.
+Expected: the models your account can use (the set comes from `agy models`), then `OK`.
 
 If the models are missing, run the extension directly to see its error:
 
@@ -98,7 +98,7 @@ pi -e /path/to/pi-agy-acp/src/index.ts --list-models
 
 ---
 
-## 5. Optional: per-account proxy
+## 5. Optional: proxy
 
 If `agy` needs a proxy and the host process does not export one:
 
@@ -109,7 +109,7 @@ export PI_AGY_PROXY=http://127.0.0.1:7890
 `HTTPS_PROXY` / `HTTP_PROXY` already present in the environment take precedence — the plugin never
 overrides them.
 
-When several Antigravity accounts need different exits, bind them per account instead:
+When several Antigravity accounts need different exits, bind the exit per account instead:
 
 ```bash
 /agy-account add      # guided: egress, port, node source, node choice
