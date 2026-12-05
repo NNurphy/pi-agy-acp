@@ -17,6 +17,7 @@ import { getMode } from "./mode.ts";
 import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
 import { classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
+import { createBailoutGuard } from "./bailout.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { agyLogDir, autoContinueEnabled as autoContinueOn, autoContinueMax, safetyTimeoutMs as safetyTimeoutFromConfig, watchAgyLog } from "./config.ts";
@@ -255,6 +256,9 @@ export function streamAgyAcp(
       let text: TextContent | undefined;
       let thinking: ThinkingContent | undefined;
       const tools = new Map<string, AcpToolCall>();
+      /** agy 可能把上游失败当成回复交回来；首个文本块先扣住，确认不是失败文案再放行。 */
+      const bailoutGuard = createBailoutGuard();
+      let bailout: string | undefined;
 
       const closeText = () => {
         if (!text) return;
@@ -387,6 +391,13 @@ export function streamAgyAcp(
       for (let attempt = 0; ; attempt++) {
         try {
           result = await runAttempt(nextBlocks);
+          if (bailout) {
+            // agy 把上游网络失败写成了一句"正常回复"（字符串编译在 agy 二进制里），
+            // 本轮实际没有任何产出，按可重试的传输失败处理。
+            lastFailure = { kind: "network", retryable: true, raw: bailout };
+            bailout = undefined;
+            throw new Error(describeAgyFailure(lastFailure));
+          }
           break;
         } catch (error) {
           const reason = lastFailure ? describeAgyFailure(lastFailure) : normalizeError(error);
@@ -414,6 +425,10 @@ export function streamAgyAcp(
             },
           ];
         }
+      }
+      if (!bailout) {
+        const leftover = bailoutGuard.flush();
+        if (leftover) appendText(leftover);
       }
       closeThinking();
       // agy sometimes ends a turn after a denied tool without any reply text.

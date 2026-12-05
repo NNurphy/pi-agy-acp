@@ -4,6 +4,17 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.1] - 2026-12-05
+
+### Fixed
+
+- **agy's failure sentence is retried instead of shown as an answer.** When the upstream call fails,
+  `agy` sometimes returns `There was a network issue connecting to the server, please try again.`
+  as if it were the reply — the turn then looked complete and nothing continued it. That reply is now
+  recognised, held back from the transcript, and retried through the existing auto-continue path
+  (`PI_AGY_AUTO_CONTINUE`, default 2). If every attempt fails, the turn ends with the upstream cause
+  instead of a dangling sentence.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

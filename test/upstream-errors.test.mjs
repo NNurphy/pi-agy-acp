@@ -102,3 +102,17 @@ test("every kind produces a non-empty message that does not leak internals", () 
     assert.ok(!message.includes("undefined"), `message for ${kind} leaks undefined`);
   }
 });
+
+test("agy's canned failure reply is recognised", async () => {
+  const { isBailoutReply, couldBeBailoutStart } = await import("../src/upstream-errors.ts");
+  const canned = "⚠ There was a network issue connecting to the server, please try again.";
+  assert.equal(isBailoutReply(canned), true);
+  assert.equal(isBailoutReply("\nThere was a network issue connecting to the server, please try again.\n"), true);
+  assert.equal(isBailoutReply("There was a network issue connecting to the server"), false, "partial is not a reply");
+  assert.equal(isBailoutReply("There are three cases to consider."), false);
+
+  // The first chunk must be held back so a failure never reaches the transcript.
+  assert.equal(couldBeBailoutStart("⚠ There was a net"), true);
+  assert.equal(couldBeBailoutStart("There"), true);
+  assert.equal(couldBeBailoutStart("Here is the plan"), false);
+});

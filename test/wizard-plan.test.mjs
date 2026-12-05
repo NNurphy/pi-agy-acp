@@ -11,14 +11,14 @@ test("email defaults to the id the user typed", () => {
 
 test("port is decided once, never asked twice", () => {
   // reuse an existing exit: nothing to type
-  assert.deepEqual(planPorts("reuse", 7897, 7898), { ambient: 7897, free: 7898, port: 7897, needsInput: false });
+  assert.deepEqual(planPorts("reuse", 7890, 7898), { ambient: 7890, free: 7898, port: 7890, needsInput: false });
   // reuse when nothing was detected: one input
   assert.equal(planPorts("reuse", undefined, 7898).needsInput, true);
   // plugin-started exit: free port, nothing to type
-  assert.equal(planPorts("managed", 7897, 7901).port, 7901);
+  assert.equal(planPorts("managed", 7890, 7901).port, 7901);
   // custom: the typed number is used as-is
-  assert.equal(planPorts("custom", 7897, 7901, 9001).port, 9001);
-  assert.equal(planPorts("custom", 7897, 7901).needsInput, true);
+  assert.equal(planPorts("custom", 7890, 7901, 9001).port, 9001);
+  assert.equal(planPorts("custom", 7890, 7901).needsInput, true);
 });
 
 test("node names collapse into a short地区 list", () => {

@@ -188,6 +188,9 @@ agy 原文：E1202 21:11:16 errorreport.go:282] agent executor error: transport 
 
 一轮没跑完会自动重发（默认 2 次），附带原因和"继续，不要重述计划"。只有可重试的原因才重试；
 agy 会话已死会先重开。用 `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX` 调整。
+有一种情况要单独说明：连 Google 的传输层失败时，`agy` 有时会把
+`⚠ There was a network issue connecting to the server, please try again.` 当作回复交回来。这句
+不会被当成答案展示——它会被识别、丢弃，并按传输失败自动重发这一轮。
 
 ## 限制
 

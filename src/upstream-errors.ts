@@ -34,6 +34,43 @@ export type AgyFailureKind =
   | "local" // agy 本机环境（keyring/路径/锁）
   | "unknown";
 
+/**
+ * agy sometimes answers a failed upstream call *as if it were the model's reply* instead of
+ * returning an ACP error. The strings below are compiled into the agy binary (Jetski gRPC client),
+ * so a turn that "succeeds" with one of them is really a transport failure.
+ */
+const BAILOUT_TEXTS = [
+  "there was a network issue connecting to the server, please try again.",
+  "something went wrong, please try again.",
+];
+
+/** Lower-case, drop the leading warning sign, and collapse whitespace. */
+export function normalizeBailoutText(text: string): string {
+  return text
+    .replace(/^[\s⚠️!]+/u, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * True when a turn's whole reply is one of agy's canned failure messages — i.e. the upstream call
+ * failed and agy handed the failure back as the answer. Retrying such a turn is safe: nothing was
+ * actually produced.
+ */
+export function isBailoutReply(text: string): boolean {
+  const normalized = normalizeBailoutText(text);
+  if (!normalized) return false;
+  return BAILOUT_TEXTS.some((canned) => normalized === canned || normalized === canned.replace(/\.$/u, ""));
+}
+
+/** Could `text` still grow into a canned failure message? Used to hold back the first chunk. */
+export function couldBeBailoutStart(text: string): boolean {
+  const normalized = normalizeBailoutText(text);
+  if (!normalized) return true;
+  return BAILOUT_TEXTS.some((canned) => canned.startsWith(normalized));
+}
+
 export interface AgyFailure {
   kind: AgyFailureKind;
   /** 官方/agy 原始错误码（能提取到时） */

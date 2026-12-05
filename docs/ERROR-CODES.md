@@ -29,6 +29,21 @@ The classification table is derived from
 
 ---
 
+## When agy answers instead of erroring
+
+One failure mode does not reach the log at all: if the call to Google fails at the transport layer,
+`agy` can hand back a sentence as its reply instead of returning an error. The text is compiled into
+the `agy` binary:
+
+```
+⚠ There was a network issue connecting to the server, please try again.
+```
+
+A turn that consists of nothing but that sentence produced no work, so the extension drops it from
+the transcript, treats it as a retryable transport failure and re-sends the turn (bounded by
+`PI_AGY_AUTO_CONTINUE_MAX`, default 2). When every attempt fails, the turn ends with the upstream
+cause — never with the sentence alone.
+
 ## Kinds
 
 | Kind | Retryable | Matched text (abridged) | Meaning | Suggested action |
