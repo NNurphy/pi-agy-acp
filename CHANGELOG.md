@@ -4,7 +4,7 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
-## [0.3.1] - 2026-12-05
+## [0.3.2] - 2026-12-05
 
 ### Fixed
 
@@ -12,6 +12,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follo
   (`🇯🇵日本高速02|BGP|CUCM`); used unescaped inside the group filter, the `|` became regex
   alternation and the group matched unrelated nodes — for example a pinned Japan node egressed via
   Hong Kong. Names are escaped before being used as a filter.
+
+## [0.3.1] - 2026-12-05
+
+### Fixed
+
 - **agy's failure sentence is retried instead of shown as an answer.** When the upstream call fails,
   `agy` sometimes returns `There was a network issue connecting to the server, please try again.`
   as if it were the reply — the turn then looked complete and nothing continued it. That reply is now
