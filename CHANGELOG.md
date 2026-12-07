@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follo
 
 ### Fixed
 
+- **Pinning a node with metacharacters now pins exactly.** Node names commonly contain `|`
+  (`🇯🇵日本高速02|BGP|CUCM`); used unescaped inside the group filter, the `|` became regex
+  alternation and the group matched unrelated nodes — for example a pinned Japan node egressed via
+  Hong Kong. Names are escaped before being used as a filter.
 - **agy's failure sentence is retried instead of shown as an answer.** When the upstream call fails,
   `agy` sometimes returns `There was a network issue connecting to the server, please try again.`
   as if it were the reply — the turn then looked complete and nothing continued it. That reply is now

@@ -70,13 +70,18 @@ export function listNodes(egress: EgressConfig, accountId: string): string[] {
   return [];
 }
 
+/** Node names contain regex metacharacters (`|`, `(`, `+`), so pinning must escape them. */
+export function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
 function groupBlock(egress: EgressConfig): string[] {
   const selector = egress.selector ?? { type: "url-test" as const };
   const lines: string[] = ["proxy-groups:", "  - name: egress"];
   if (selector.type === "select" && selector.node) {
-    lines.push("    type: select", "    use:", "      - subscription", `    filter: ${JSON.stringify(`^${selector.node}$`)}`);
+    lines.push("    type: select", "    use:", "      - subscription", `    filter: ${JSON.stringify(`^${escapeRegex(selector.node)}$`)}`);
   } else if (selector.type === "fallback" && selector.order?.length) {
-    lines.push("    type: fallback", "    use:", "      - subscription", `    filter: ${JSON.stringify(selector.order.join("|"))}`);
+    lines.push("    type: fallback", "    use:", "      - subscription", `    filter: ${JSON.stringify(selector.order.map(escapeRegex).join("|"))}`);
   } else {
     lines.push("    type: url-test", "    use:", "      - subscription");
     if (selector.filter) lines.push(`    filter: ${JSON.stringify(selector.filter)}`);
