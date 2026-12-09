@@ -132,6 +132,7 @@ while that account is active (`managed`). Details: [ACCOUNTS.md](ACCOUNTS.md).
 | `agy acp exited with code …` | agy crashed or was killed | Re-run with `PI_AGY_WATCH_LOG=1`; check `~/.gemini/antigravity-cli/log/` |
 | Native dialogs for every tool call | Expected default | Set `PI_AGY_SKIP_PERMISSIONS=1` in trusted folders, or use `/agy-mode auto` |
 | `No capacity available … 503` | Model out of capacity upstream | Switch model; this is not your quota |
+| The proxy client says its service is unavailable | An earlier build started the client's own core binary, so the client believed a core was running | Upgrade to 0.3.3 or later: the plugin runs its own copy and never uses the client's |
 
 ### Provider visibility
 

@@ -28,6 +28,9 @@ Google, Pi is only the front end.
   the interpretation second — never the other way round. Turns that end without finishing are
   re-sent automatically.
 - **Modes per folder.** `plan` / `accept-edits` / `auto`, remembered per working directory.
+- **Its own engine, never your client's.** A managed egress runs a copy of the engine that lives
+  under the plugin's state directory. Your proxy client's own files are never used, so the client
+  keeps starting normally.
 
 ## Contents
 

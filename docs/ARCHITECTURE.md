@@ -110,6 +110,11 @@ accounts, that value is per-profile: `external` points at a port that is already
 `managed` points at an instance the plugin starts for that account. Nothing outside the child
 process is touched — see [ACCOUNTS.md](ACCOUNTS.md).
 
+The engine binary itself is the plugin's own: `PI_AGY_EGRESS_BIN`, then a copy under
+`<state>/egress/bin/`, then `mihomo` on `PATH`. A desktop proxy client's bundled core is never used —
+starting one out of the client's directory makes that client believe a core is already running, and
+its background service then refuses to start.
+
 ---
 
 ## Why an extension rather than a proxy
