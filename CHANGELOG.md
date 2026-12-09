@@ -8,11 +8,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follo
 
 ### Fixed
 
-- **Switching accounts rebuilds the agy session.** `agy` reads the credential when it starts and
-  validates model ids against that account's catalogue, so a session that stayed on the previous
-  account failed every turn with `Unknown model ID`. The agy child is now closed when the active
-  account changes, and the next turn starts a fresh one (history is replayed as text, as with any
-  new agy session).
+- **`Unknown model ID` right after agy starts.** agy answers `session/new` with an empty model
+  catalogue until its OAuth token is ready (its log says `Auth mode is unspecified, skipping
+  fetchAvailableModels and returning empty response`), and model ids are validated against that
+  catalogue — so the first turn of a freshly started agy failed with `Unknown model ID` even though
+  the model existed. The plugin now waits for the catalogue to fill (up to ~6 s) before naming a
+  model, treats a still-empty catalogue as a retryable start-up race (the retry starts a fresh agy),
+  and reports the real reason instead of a bare "unknown model".
+- **A model the current account does not offer now says so.** If the chosen model is not in agy's
+  catalogue, the message names the model and lists what the account does offer.
+- A session whose account changed is rebuilt (agy binds its credential at start), instead of being
+  reused with the previous account's catalogue.
 
 ## [0.3.4] - 2026-12-09
 

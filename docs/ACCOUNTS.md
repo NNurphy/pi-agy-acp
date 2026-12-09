@@ -118,10 +118,16 @@ Unknown account (not in the list) → no binding: the turn uses the ambient prox
 
 Resolution is cached for a few seconds (file mtime) so it costs nothing per turn.
 
-Because `agy` validates model ids against the catalogue of the account it signed in with, a session
-that stays open across an account switch would answer `Unknown model ID`. The plugin therefore closes
-the agy child when the active account changes; the next turn starts a new one and replays Pi history
-as text (see §9).
+Because `agy` validates model ids against the catalogue of the account it signed in with, two things
+happen here:
+
+- **Start-up race.** Until the OAuth token is ready, `agy` returns an empty catalogue, so naming a
+  model fails with `Unknown model ID`. The plugin waits for the catalogue, and a still-empty
+  catalogue is treated as a retryable start-up race.
+- **Switching accounts.** The agy child binds its credential when it starts, so a session left open
+  across an account change would validate against the previous account's catalogue. The plugin closes
+  the child on an account change; the next turn starts a new one and replays Pi history as text (see
+  §9).
 
 ---
 

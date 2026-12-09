@@ -71,9 +71,21 @@ export class AgySession {
       }
     }
     this.info = await this.connection.newSession(this.cwd);
+    // agy answers with an empty catalogue until its OAuth token is ready
+    // ("Auth mode is unspecified, skipping fetchAvailableModels"), and model ids are validated
+    // against that catalogue — so naming a model too early fails with "Unknown model ID".
+    for (let attempt = 0; attempt < 8 && this.availableModels.length === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      this.info = await this.connection.newSession(this.cwd);
+    }
     this.agySessionId = this.info.sessionId;
     this.readCurrent();
     return { resumed: false };
+  }
+
+  /** Model ids this agy session may be asked for. Empty means the token was not ready yet. */
+  get availableModels(): string[] {
+    return this.info?.models?.availableModels?.map((model) => model.modelId) ?? [];
   }
 
   /** Apply model / effort / mode through ACP config options (only when they changed). */

@@ -252,6 +252,27 @@ export function streamAgyAcp(
 
       activeSession = session;
       const mode = getMode(cwd, env);
+      if (session.availableModels.length === 0) {
+        // agy 的模型目录为空 = 登录态尚未就绪，此时任何 model 都会被当成未知。
+        lastFailure = {
+          kind: "network",
+          retryable: true,
+          raw: "agy 模型目录为空（登录态未就绪，日志：Auth mode is unspecified, skipping fetchAvailableModels）",
+        };
+        forget(key); // 下次重试要重新起一个 agy 子进程，等它把登录态准备好
+        throw new Error(describeAgyFailure(lastFailure));
+      }
+      // The catalogue lists effort variants (`gemini-4-neon-high`); the config option takes the
+      // base id (`gemini-4-neon`), so accept either form.
+      const known = session.availableModels.some(
+        (available) => available === model.id || available.startsWith(`${model.id}-`),
+      );
+      if (!known) {
+        throw new Error(
+          `当前账号没有模型 ${model.id}（agy 目录：${session.availableModels.slice(0, 6).join(", ")}…）。` +
+            "换一个模型，或确认 Cockpit 当前账号与你选的模型匹配。",
+        );
+      }
       await session.configure({ model: model.id, effort: effortFor(model, options?.reasoning), mode });
 
       const blocks = userBlocks(last);
