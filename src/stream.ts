@@ -18,6 +18,7 @@ import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
 import { BAILOUT_SENTENCE, classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
 import { classifyReplyEnd, createTailFilter } from "./bailout.ts";
+import { catalogueFailureEvidence } from "./agy-log.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { agyLogDir, autoContinueEnabled as autoContinueOn, autoContinueMax, safetyTimeoutMs as safetyTimeoutFromConfig, watchAgyLog } from "./config.ts";
@@ -254,10 +255,13 @@ export function streamAgyAcp(
       const mode = getMode(cwd, env);
       if (session.availableModels.length === 0) {
         // agy 的模型目录为空 = 登录态尚未就绪，此时任何 model 都会被当成未知。
+        const evidence = catalogueFailureEvidence(session.agyPid);
         lastFailure = {
           kind: "network",
           retryable: true,
-          raw: "agy 模型目录为空（登录态未就绪，日志：Auth mode is unspecified, skipping fetchAvailableModels）",
+          raw:
+            evidence ??
+            "agy 模型目录为空：session/new 返回的 availableModels 是空的（拿不到模型列表）",
         };
         forget(key); // 下次重试要重新起一个 agy 子进程，等它把登录态准备好
         throw new Error(describeAgyFailure(lastFailure));
