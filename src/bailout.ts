@@ -1,56 +1,57 @@
 /**
- * agy's failure sentence arrives as ordinary reply text. This guard holds back the first chunk of a
- * turn just long enough to tell the two apart: a canned failure message can be dropped and retried,
- * anything else is released unchanged.
+ * agy's failure sentence arrives as ordinary reply text: sometimes as the whole reply, more often
+ * appended to the end of a long one. This filter holds back the tail of the stream so the sentence
+ * can be removed wherever it lands, and reports whether one was seen.
+ *
+ * Everything else passes through unchanged, in order.
  */
-import { couldBeBailoutStart, isBailoutReply } from "./upstream-errors.ts";
+import { BAILOUT_SENTENCE, normalizeBailoutText } from "./upstream-errors.ts";
 
-export interface GuardResult {
-  /** Text that is definitely part of the reply. */
-  emit?: string;
-  /** The whole turn was agy's canned failure message; this is its text. */
-  bailout?: string;
+/** How much trailing text is held back — comfortably longer than the sentence itself. */
+const WINDOW = 160;
+
+export interface TailFilter {
+  /** Text that is safe to show now (everything except the held-back tail). */
+  push(chunk: string): string;
+  /** Release the tail with the sentence removed. */
+  finish(): { emit: string; sawBailout: boolean };
 }
 
-export interface BailoutGuard {
-  /** Feed a text chunk; returns what may be shown now. */
-  push(chunk: string): GuardResult;
-  /** Release whatever is still held (turn ended, or the reply diverged). */
-  flush(): string;
-  /** True while text is being held back. */
-  holding(): boolean;
+function stripSentence(text: string): { text: string; found: boolean } {
+  // agy writes the sentence last, so only a trailing occurrence is ours to remove. A reply that
+  // merely quotes it mid-text is left alone.
+  const trimmedEnd = text.replace(/\s+$/u, "");
+  const end = trimmedEnd.length;
+  const needle = BAILOUT_SENTENCE;
+  const index = end - needle.length;
+  if (index < 0) return { text, found: false };
+
+  const candidate = normalizeBailoutText(trimmedEnd.slice(Math.max(0, index - 2), end));
+  if (!candidate.endsWith(normalizeBailoutText(needle))) return { text, found: false };
+
+  const cleaned = trimmedEnd.slice(0, index).replace(/[\s⚠️!]+$/u, "");
+  return { text: cleaned ? cleaned + String.fromCharCode(10) : "", found: true };
 }
 
-export function createBailoutGuard(): BailoutGuard {
-  let held = "";
-  let active = true; // only the very first text of a turn is ambiguous
+
+export function createTailFilter(window = WINDOW): TailFilter {
+  let pending = "";
+  let sawBailout = false;
 
   return {
-    holding: () => active,
-    push(chunk: string): GuardResult {
-      if (!chunk) return {};
-      if (!active) return { emit: chunk };
-
-      held += chunk;
-      if (isBailoutReply(held)) {
-        const text = held.trim();
-        held = "";
-        active = false;
-        return { bailout: text };
-      }
-      if (couldBeBailoutStart(held)) return {};
-
-      active = false;
-      const text = held;
-      held = "";
-      return { emit: text };
+    push(chunk: string): string {
+      if (!chunk) return "";
+      pending += chunk;
+      if (pending.length <= window) return "";
+      const out = pending.slice(0, pending.length - window);
+      pending = pending.slice(pending.length - window);
+      return out;
     },
-    flush(): string {
-      if (!active) return "";
-      active = false;
-      const text = held;
-      held = "";
-      return text;
+    finish(): { emit: string; sawBailout: boolean } {
+      const { text, found } = stripSentence(pending);
+      pending = "";
+      if (found) sawBailout = true;
+      return { emit: text, sawBailout };
     },
   };
 }

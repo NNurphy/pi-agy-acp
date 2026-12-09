@@ -31,18 +31,22 @@ The classification table is derived from
 
 ## When agy answers instead of erroring
 
-One failure mode does not reach the log at all: if the call to Google fails at the transport layer,
-`agy` can hand back a sentence as its reply instead of returning an error. The text is compiled into
-the `agy` binary:
+One failure mode never reaches the log: when the call to Google fails at the transport layer, `agy`
+writes a sentence into the reply instead of returning an error. The text is compiled into the `agy`
+binary:
 
 ```
 ⚠ There was a network issue connecting to the server, please try again.
 ```
 
-A turn that consists of nothing but that sentence produced no work, so the extension drops it from
-the transcript, treats it as a retryable transport failure and re-sends the turn (bounded by
-`PI_AGY_AUTO_CONTINUE_MAX`, default 2). When every attempt fails, the turn ends with the upstream
-cause — never with the sentence alone.
+It appears in two shapes, and the second is the common one:
+
+| Shape | What it means | What the extension does |
+|---|---|---|
+| The whole reply is that sentence | the call failed before any output | the sentence is dropped, the turn is re-sent (`PI_AGY_AUTO_CONTINUE_MAX`, default 2) |
+| The sentence is appended to a long reply | the failure happened after real work was streamed | the sentence is dropped, the work is kept, and one line notes the reply may be incomplete |
+
+It is never shown as content, and it never silently ends a turn.
 
 ## Kinds
 

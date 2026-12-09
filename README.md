@@ -201,10 +201,12 @@ cancellation, bad requests, network and local environment — see
 A turn that ends without finishing is re-sent automatically (default 2 times), with the reason and
 "resume, do not restate the plan". Only retryable causes are retried; a dead agy session is reopened
 first. Configure with `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX`.
-One case needs naming: when the call to Google fails at the transport layer, `agy` sometimes
-returns `⚠ There was a network issue connecting to the server, please try again.` as if it were the
-reply. That sentence is never shown as an answer — it is recognised, dropped, and the turn is
-retried like any other transport failure.
+One case needs naming: when the call to Google fails at the transport layer, `agy` writes
+`⚠ There was a network issue connecting to the server, please try again.` into the reply — sometimes
+as the whole reply, more often appended to the end of a long one. That sentence is never shown as
+content: it is recognised and dropped. If nothing else was produced the turn is retried like any
+other transport failure; if real work came first, it is kept and a single line notes that the reply
+may be incomplete.
 
 ## Limitations
 

@@ -39,8 +39,10 @@ export type AgyFailureKind =
  * returning an ACP error. The strings below are compiled into the agy binary (Jetski gRPC client),
  * so a turn that "succeeds" with one of them is really a transport failure.
  */
+export const BAILOUT_SENTENCE = "There was a network issue connecting to the server, please try again.";
+
 const BAILOUT_TEXTS = [
-  "there was a network issue connecting to the server, please try again.",
+  BAILOUT_SENTENCE.toLowerCase(),
   "something went wrong, please try again.",
 ];
 

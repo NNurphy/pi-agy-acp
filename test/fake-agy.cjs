@@ -16,6 +16,10 @@ if (verb === "models") {
   const sessionId = "fake-session-1";
   const CANNED = "⚠ There was a network issue connecting to the server, please try again.";
 
+  // FAKE_MODE=tail reproduces the common case: a real reply with the sentence appended.
+  const mode = process.env.FAKE_MODE === "tail" ? "tail" : "sentence";
+  const body = "Reply body: work finished." + String.fromCharCode(10) + ("detail line" + String.fromCharCode(10)).repeat(40);
+
   readline.createInterface({ input: process.stdin }).on("line", (line) => {
     let msg;
     try {
@@ -29,8 +33,9 @@ if (verb === "models") {
     }
     if (msg.method === "session/set_config_option" || msg.method === "session/set_mode") return reply(msg.id, {});
     if (msg.method === "session/prompt") {
-      const half = Math.floor(CANNED.length / 2);
-      for (const part of [CANNED.slice(0, half), CANNED.slice(half)]) {
+      const payload = mode === "tail" ? body + CANNED : CANNED;
+      const half = Math.floor(payload.length / 2);
+      for (const part of [payload.slice(0, half), payload.slice(half)]) {
         send({
           jsonrpc: "2.0",
           method: "session/update",

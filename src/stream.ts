@@ -16,8 +16,8 @@ import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
-import { classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
-import { createBailoutGuard } from "./bailout.ts";
+import { BAILOUT_SENTENCE, classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
+import { createTailFilter } from "./bailout.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { agyLogDir, autoContinueEnabled as autoContinueOn, autoContinueMax, safetyTimeoutMs as safetyTimeoutFromConfig, watchAgyLog } from "./config.ts";
@@ -256,9 +256,8 @@ export function streamAgyAcp(
       let text: TextContent | undefined;
       let thinking: ThinkingContent | undefined;
       const tools = new Map<string, AcpToolCall>();
-      /** agy 可能把上游失败当成回复交回来；首个文本块先扣住，确认不是失败文案再放行。 */
-      const bailoutGuard = createBailoutGuard();
-      let bailout: string | undefined;
+      /** agy 把上游失败当成回复文本交回来（整段，或挂在长回复末尾）；扣住尾部一段再输出。 */
+      const tailFilter = createTailFilter();
 
       const closeText = () => {
         if (!text) return;
@@ -391,12 +390,17 @@ export function streamAgyAcp(
       for (let attempt = 0; ; attempt++) {
         try {
           result = await runAttempt(nextBlocks);
-          if (bailout) {
-            // agy 把上游网络失败写成了一句"正常回复"（字符串编译在 agy 二进制里），
-            // 本轮实际没有任何产出，按可重试的传输失败处理。
-            lastFailure = { kind: "network", retryable: true, raw: bailout };
-            bailout = undefined;
-            throw new Error(describeAgyFailure(lastFailure));
+          const tail = tailFilter.finish();
+          if (tail.emit) appendText(tail.emit);
+          if (tail.sawBailout) {
+            const produced = output.content.some((block) => block.type === "text" && block.text.split(String.fromCharCode(10)).some((line) => line.trim() && !line.startsWith("> ")));
+            if (!produced) {
+              // 整段就是 agy 的失败文案：本轮没有任何产出，按可重试的传输失败处理。
+              lastFailure = { kind: "network", retryable: true, raw: BAILOUT_SENTENCE };
+              throw new Error(describeAgyFailure(lastFailure));
+            }
+            // 有实际内容：只丢掉这句，如实标注本轮可能不完整（不擅自续跑，回复可能已经在等用户）。
+            logLine("⚠ agy 上游连接中断（它自己的失败提示），本轮回复可能不完整");
           }
           break;
         } catch (error) {
@@ -425,10 +429,6 @@ export function streamAgyAcp(
             },
           ];
         }
-      }
-      if (!bailout) {
-        const leftover = bailoutGuard.flush();
-        if (leftover) appendText(leftover);
       }
       closeThinking();
       // agy sometimes ends a turn after a denied tool without any reply text.

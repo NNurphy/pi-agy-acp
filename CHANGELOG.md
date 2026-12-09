@@ -4,6 +4,17 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.4] - 2026-12-09
+
+### Fixed
+
+- **The failure sentence is removed wherever agy puts it.** It usually arrives appended to the end of
+  a long reply, not as the whole reply, so the earlier whole-turn check never saw it and the sentence
+  reached the transcript — a run then looked finished and needed a manual "continue". The tail of the
+  stream is now held back and any trailing occurrence is dropped: when nothing else was produced the
+  turn is retried as a transport failure; when real work came first it is kept and one line says the
+  reply may be incomplete.
+
 ## [0.3.3] - 2026-12-05
 
 ### Fixed

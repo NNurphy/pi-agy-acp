@@ -1,55 +1,51 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { createBailoutGuard } = await import("../src/bailout.ts");
+const { createTailFilter } = await import("../src/bailout.ts");
 
 const CANNED = "⚠ There was a network issue connecting to the server, please try again.";
 
-test("a canned failure reply never reaches the transcript", () => {
-  const guard = createBailoutGuard();
-  const result = guard.push(CANNED);
-  assert.equal(result.bailout, CANNED);
-  assert.equal(result.emit, undefined);
-  assert.equal(guard.flush(), "");
+function run(chunks, window) {
+  const filter = createTailFilter(window);
+  const shown = chunks.map((chunk) => filter.push(chunk)).join("");
+  const tail = filter.finish();
+  return { shown: shown + tail.emit, sawBailout: tail.sawBailout };
+}
+
+test("a reply that is only the failure sentence is dropped entirely", () => {
+  const { shown, sawBailout } = run([CANNED]);
+  assert.equal(shown, "");
+  assert.equal(sawBailout, true);
 });
 
-test("the same reply split across chunks is still recognised", () => {
-  const guard = createBailoutGuard();
-  const mid = Math.floor(CANNED.length / 2);
-  assert.deepEqual(guard.push(CANNED.slice(0, mid)), {});
-  assert.equal(guard.holding(), true);
-  assert.equal(guard.push(CANNED.slice(mid)).bailout, CANNED);
+test("the sentence is removed when agy appends it to a long reply", () => {
+  const body = "Here is the plan.\n" + "detail line\n".repeat(200);
+  const { shown, sawBailout } = run([body, `\n${CANNED}`]);
+  assert.equal(sawBailout, true);
+  assert.equal(shown.trim(), body.trim(), "the reply itself must survive intact");
+  assert.ok(!shown.includes("network issue"));
 });
 
-test("a real reply is released unchanged", () => {
-  const guard = createBailoutGuard();
-  const first = guard.push("There are three steps: ");
-  assert.equal(first.emit, "There are three steps: ");
-  assert.equal(guard.push("first, second, third.").emit, "first, second, third.");
+test("streaming the same reply in small chunks gives the same result", () => {
+  const body = "Result: done.\n";
+  const text = `${body}\n${CANNED}\n`;
+  const chunks = [];
+  for (let i = 0; i < text.length; i += 7) chunks.push(text.slice(i, i + 7));
+  const { shown, sawBailout } = run(chunks);
+  assert.equal(sawBailout, true);
+  assert.equal(shown.trim(), body.trim());
 });
 
-test("a reply that merely starts like the failure sentence is flushed once it diverges", () => {
-  const guard = createBailoutGuard();
-  assert.deepEqual(guard.push("There was a n"), {});
-  const rest = guard.push("o such file in this folder.");
-  assert.equal(rest.emit, "There was a no such file in this folder.");
+test("a normal reply passes through unchanged and in order", () => {
+  const text = "Line one.\nLine two.\n" + "x".repeat(400) + "\nend.";
+  const { shown, sawBailout } = run([text]);
+  assert.equal(sawBailout, false);
+  assert.equal(shown, text);
 });
 
-test("held text is flushed if the turn ends without more chunks", () => {
-  const guard = createBailoutGuard();
-  assert.deepEqual(guard.push("There"), {});
-  assert.equal(guard.flush(), "There");
-});
-
-test("later text is never held again", () => {
-  const guard = createBailoutGuard();
-  guard.push("Plan:\n");
-  assert.equal(guard.holding(), false);
-  assert.equal(guard.push("⚠ careful").emit, "⚠ careful");
-});
-
-test("the test double answers the two CLI verbs", async () => {
-  const { execFileSync } = await import("node:child_process");
-  const out = execFileSync(process.execPath, ["test/fake-agy.cjs", "models"], { encoding: "utf8" });
-  assert.match(out, /gemini-4-hydrogen-high/);
+test("a reply that mentions the sentence mid-text is left alone", () => {
+  const text = `Quoting agy: ${CANNED}\nThen more analysis follows.`;
+  const { shown, sawBailout } = run([text]);
+  assert.equal(sawBailout, false);
+  assert.equal(shown, text);
 });
