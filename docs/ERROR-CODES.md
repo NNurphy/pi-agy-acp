@@ -39,14 +39,14 @@ binary:
 ⚠ There was a network issue connecting to the server, please try again.
 ```
 
-It appears in two shapes, and the second is the common one:
+It is never shown as content. Where the reply *stopped* decides what happens next:
 
-| Shape | What it means | What the extension does |
+| Reply ended with | Interpretation | Action |
 |---|---|---|
-| The whole reply is that sentence | the call failed before any output | the sentence is dropped, the turn is re-sent (`PI_AGY_AUTO_CONTINUE_MAX`, default 2) |
-| The sentence is appended to a long reply | the failure happened after real work was streamed | the sentence is dropped, the work is kept, and one line notes the reply may be incomplete |
-
-It is never shown as content, and it never silently ends a turn.
+| nothing at all | the call failed before any output | re-send the turn (`PI_AGY_AUTO_CONTINUE_MAX`, default 2) |
+| agy's own tool activity (`> agy read_file … ✓ done`) | it stopped mid-task | continue the turn automatically |
+| ordinary prose or a question | it finished; the sentence came from a later call | keep the reply, drop the sentence, say nothing |
+| anything else | cannot tell | keep the reply and add one line saying it may be incomplete |
 
 ## Kinds
 

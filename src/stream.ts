@@ -17,7 +17,7 @@ import { getMode } from "./mode.ts";
 import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
 import { BAILOUT_SENTENCE, classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
-import { createTailFilter } from "./bailout.ts";
+import { classifyReplyEnd, createTailFilter } from "./bailout.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { agyLogDir, autoContinueEnabled as autoContinueOn, autoContinueMax, safetyTimeoutMs as safetyTimeoutFromConfig, watchAgyLog } from "./config.ts";
@@ -393,14 +393,21 @@ export function streamAgyAcp(
           const tail = tailFilter.finish();
           if (tail.emit) appendText(tail.emit);
           if (tail.sawBailout) {
-            const produced = output.content.some((block) => block.type === "text" && block.text.split(String.fromCharCode(10)).some((line) => line.trim() && !line.startsWith("> ")));
-            if (!produced) {
-              // 整段就是 agy 的失败文案：本轮没有任何产出，按可重试的传输失败处理。
+            const replyText = output.content
+              .filter((block) => block.type === "text")
+              .map((block) => block.text)
+              .join(String.fromCharCode(10));
+            const end = classifyReplyEnd(replyText);
+            if (end === "empty" || end === "unfinished") {
+              // 没写出任何结论，或停在 agy 自己的工具输出上：这一轮显然没做完，直接续。
               lastFailure = { kind: "network", retryable: true, raw: BAILOUT_SENTENCE };
               throw new Error(describeAgyFailure(lastFailure));
             }
-            // 有实际内容：只丢掉这句，如实标注本轮可能不完整（不擅自续跑，回复可能已经在等用户）。
-            logLine("⚠ agy 上游连接中断（它自己的失败提示），本轮回复可能不完整");
+            if (end === "unclear") {
+              // 说不准是否写完：保留正文，如实提示一句。
+              logLine("⚠ agy 上游连接中断（它自己的失败提示），本轮回复可能不完整");
+            }
+            // finished：正文已经讲完，那句只是收尾时多余的一次调用失败，静默丢弃。
           }
           break;
         } catch (error) {

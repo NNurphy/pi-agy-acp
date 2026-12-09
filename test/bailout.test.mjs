@@ -49,3 +49,14 @@ test("a reply that mentions the sentence mid-text is left alone", () => {
   assert.equal(sawBailout, false);
   assert.equal(shown, text);
 });
+test("where a reply stopped decides what happens next", async () => {
+  const { classifyReplyEnd } = await import("../src/bailout.ts");
+  assert.equal(classifyReplyEnd(""), "empty");
+  // stopped right after its own tool activity → the work was not finished
+  assert.equal(classifyReplyEnd("step one\n> agy read_file: x\n>   ✓ done"), "unfinished");
+  // finished with prose, often a question back to the user
+  assert.equal(classifyReplyEnd("你想先跑基准还是双轨并行？"), "finished");
+  assert.equal(classifyReplyEnd("Done. Next step is the backfill."), "finished");
+  // neither: keep the content and say so
+  assert.equal(classifyReplyEnd("## 下一步"), "unclear");
+});

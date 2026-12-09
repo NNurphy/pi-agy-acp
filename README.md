@@ -204,9 +204,13 @@ first. Configure with `PI_AGY_AUTO_CONTINUE` / `PI_AGY_AUTO_CONTINUE_MAX`.
 One case needs naming: when the call to Google fails at the transport layer, `agy` writes
 `⚠ There was a network issue connecting to the server, please try again.` into the reply — sometimes
 as the whole reply, more often appended to the end of a long one. That sentence is never shown as
-content: it is recognised and dropped. If nothing else was produced the turn is retried like any
-other transport failure; if real work came first, it is kept and a single line notes that the reply
-may be incomplete.
+content. What happens next depends on where the reply stopped:
+
+| The reply stopped… | Meaning | What the extension does |
+|---|---|---|
+| after agy's own tool activity (`> agy read_file … ✓ done`) | the work was not finished | continues the turn automatically |
+| on ordinary prose (usually a question to you) | the reply was finished | keeps it, drops the sentence, says nothing |
+| anywhere else | unclear | keeps it and adds one line: the reply may be incomplete |
 
 ## Limitations
 

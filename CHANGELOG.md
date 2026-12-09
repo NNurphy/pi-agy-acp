@@ -11,9 +11,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follo
 - **The failure sentence is removed wherever agy puts it.** It usually arrives appended to the end of
   a long reply, not as the whole reply, so the earlier whole-turn check never saw it and the sentence
   reached the transcript — a run then looked finished and needed a manual "continue". The tail of the
-  stream is now held back and any trailing occurrence is dropped: when nothing else was produced the
-  turn is retried as a transport failure; when real work came first it is kept and one line says the
-  reply may be incomplete.
+  stream is now held back and any trailing occurrence is dropped.
+- **Whether the turn continues depends on where the reply stopped.** Nothing produced, or stopped on
+  agy's own tool activity → the turn continues automatically. Stopped on ordinary prose (often a
+  question to the user) → the reply is finished, so it is kept and nothing is added. Anything else →
+  the reply is kept with one line noting it may be incomplete.
 
 ## [0.3.3] - 2026-12-05
 

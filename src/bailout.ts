@@ -55,3 +55,24 @@ export function createTailFilter(window = WINDOW): TailFilter {
     },
   };
 }
+/**
+ * Where a reply stopped tells us whether the work was finished:
+ * - `empty`: nothing but the failure sentence
+ * - `unfinished`: the last line is agy's own tool activity (`> agy read_file …`), so it stopped
+ *   mid-task — safe to continue automatically
+ * - `finished`: the last line is ordinary prose (often a question back to the user)
+ * - `unclear`: anything else
+ */
+export type ReplyEnd = "empty" | "unfinished" | "finished" | "unclear";
+
+export function classifyReplyEnd(text: string): ReplyEnd {
+  const lines = text
+    .split(String.fromCharCode(10))
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return "empty";
+  const last = lines[lines.length - 1];
+  if (last.startsWith(">")) return "unfinished";
+  if (/[。！？.!?:：)\]】]$/u.test(last)) return "finished";
+  return "unclear";
+}
