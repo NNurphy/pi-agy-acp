@@ -11,7 +11,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { AcpToolCall, SessionUpdate } from "./acp-client.ts";
-import { type AgySession, getSession, openSession, rememberSession } from "./session.ts";
+import { type AgySession, forget, getSession, openSession, rememberSession } from "./session.ts";
 import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
@@ -203,6 +203,8 @@ export function streamAgyAcp(
   };
 
   let activeSession: AgySession | undefined;
+  /** Which account each Pi session's agy child was started under. */
+  const accountByKey = new Map<string, string>();
   let timedOut = false;
   /** 最近几行 agy 日志（原样），超时或异常时一并展示，避免"无信息下结论"。 */
   const agyLogTail: string[] = [];
@@ -222,6 +224,14 @@ export function streamAgyAcp(
       // Continue the agy session only if Pi's history is exactly what agy already has.
       // Account → egress: only this agy child's environment changes.
       const active = resolveActiveAccount(loadAccounts());
+      // agy reads the credential when it starts, and validates model ids against that account's
+      // catalogue. Reusing a child across an account switch makes every turn fail with
+      // "Unknown model ID", so rebuild the session when the account changes.
+      const accountId = active.account?.id ?? "none";
+      const previousAccount = accountByKey.get(key);
+      const accountSwitched = previousAccount !== undefined && previousAccount !== accountId;
+      if (accountSwitched) forget(key);
+      accountByKey.set(key, accountId);
       stopInactiveEgress(active.account?.id);
       const egress = await ensureEgress(active.account);
       if (egress.error && active.account?.proxy?.onFailure !== "ambient") throw new Error(egress.error);

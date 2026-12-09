@@ -118,6 +118,11 @@ Unknown account (not in the list) → no binding: the turn uses the ambient prox
 
 Resolution is cached for a few seconds (file mtime) so it costs nothing per turn.
 
+Because `agy` validates model ids against the catalogue of the account it signed in with, a session
+that stays open across an account switch would answer `Unknown model ID`. The plugin therefore closes
+the agy child when the active account changes; the next turn starts a new one and replays Pi history
+as text (see §9).
+
 ---
 
 ## 5. Managed egress lifecycle

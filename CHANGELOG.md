@@ -4,6 +4,16 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.5] - 2026-12-10
+
+### Fixed
+
+- **Switching accounts rebuilds the agy session.** `agy` reads the credential when it starts and
+  validates model ids against that account's catalogue, so a session that stayed on the previous
+  account failed every turn with `Unknown model ID`. The agy child is now closed when the active
+  account changes, and the next turn starts a fresh one (history is replayed as text, as with any
+  new agy session).
+
 ## [0.3.4] - 2026-12-09
 
 ### Fixed
