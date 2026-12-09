@@ -137,7 +137,7 @@ pi --list-models | grep agy-acp
 | `PI_AGY_STATE_DIR` | `<pi agent 目录>/state` | 档案、模式选择、模型缓存所在目录。 |
 | `PI_AGY_ACCOUNTS_FILE` | `<state>/pi-agy-acp-accounts.json` | 账号档案文件。 |
 | `PI_AGY_ACCOUNT_SOURCE_FILE` | `~/.cockpit_tools/current_account.json` | `auto` 模式下用于识别当前账号的邮箱来源。 |
-| `PI_AGY_EGRESS_BIN` | 未设 | 代理内核路径；否则用 `PATH` 里的 `mihomo` 或已知安装位置。 |
+| `PI_AGY_EGRESS_BIN` | 未设 | 代理内核路径。否则用插件自己目录下的 `<state>/egress/bin/`，再退到 `PATH` 里的 `mihomo`；不会借用代理客户端自带的内核。 |
 
 ## 命令
 

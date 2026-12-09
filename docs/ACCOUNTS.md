@@ -228,10 +228,12 @@ matches at least one node) and refuses to save an unusable profile.
 
 ## 11. Decisions
 
-1. **The egress engine is not bundled.** Resolution order: `PI_AGY_EGRESS_BIN` → `mihomo` on
-   `PATH` → common install paths, including the core shipped with desktop proxy clients.
-   `/agy-account doctor` reports what was found; `/agy-account engine install` downloads a
-   release into `<state>/egress/bin/` after an explicit confirmation.
+1. **The egress engine is not bundled**, and a desktop proxy client's own core is never used.
+   Resolution order: `PI_AGY_EGRESS_BIN` → the plugin's copy in `<state>/egress/bin/` → `mihomo`
+   on `PATH`. Borrowing a client's bundled core makes that client believe a core is already running,
+   so its background service refuses to start — the plugin keeps its own copy instead.
+   `/agy-account doctor` reports what was found (and warns if a client's core is configured);
+   `/agy-account engine install` downloads a release into `<state>/egress/bin/` after confirmation.
 2. **Node filters are validated when the profile is saved**, against the node names in the
    referenced engine config. A filter that matches nothing is rejected.
 3. **Idle stop is 10 minutes**, configurable per profile via `idleStopMinutes`.

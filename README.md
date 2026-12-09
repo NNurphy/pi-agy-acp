@@ -144,7 +144,7 @@ Every setting is optional.
 | `PI_AGY_STATE_DIR` | `<pi agent dir>/state` | Where profiles, mode choices and the model cache live. |
 | `PI_AGY_ACCOUNTS_FILE` | `<state>/pi-agy-acp-accounts.json` | Account profile file. |
 | `PI_AGY_ACCOUNT_SOURCE_FILE` | `~/.cockpit_tools/current_account.json` | Active account email used by the `auto` source. |
-| `PI_AGY_EGRESS_BIN` | unset | Egress engine binary; otherwise `mihomo` on `PATH` or a known install location. |
+| `PI_AGY_EGRESS_BIN` | unset | Egress engine binary. Otherwise the plugin uses its own copy under `<state>/egress/bin/`, then `mihomo` on `PATH`. It never borrows a proxy client's bundled core. |
 
 ## Commands
 

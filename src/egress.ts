@@ -66,27 +66,31 @@ function portOpen(port: number, timeoutMs = 600): Promise<boolean> {
 }
 
 /** Known engine locations, including the core bundled with common desktop clients. */
+/**
+ * Candidate engine binaries, best first.
+ *
+ * The plugin never borrows a binary that belongs to a desktop proxy client: launching
+ * `verge-mihomo.exe` out of the client's own directory makes that client believe a core is already
+ * running, and its background service then refuses to start. A client's private core is not ours to
+ * use — the plugin runs its own copy under the state directory, or one the user points at.
+ */
 function engineCandidates(): string[] {
-  const list = [process.env.PI_AGY_EGRESS_BIN];
+  const list = [process.env.PI_AGY_EGRESS_BIN, join(stateDirPath(), "egress", "bin", process.platform === "win32" ? "mihomo.exe" : "mihomo")];
   if (process.platform === "win32") {
-    const la = process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
-    list.push(
-      "mihomo",
-      join(la, "Programs", "Clash Verge", "verge-mihomo.exe"),
-      join(la, "Programs", "clash-verge", "verge-mihomo.exe"),
-      "C:/Program Files/Clash Verge/verge-mihomo.exe",
-      join(homedir(), ".pi", "agent", "state", "egress", "bin", "mihomo.exe"),
-    );
+    list.push("mihomo.exe", "mihomo");
   } else if (process.platform === "darwin") {
-    list.push("mihomo", "/opt/homebrew/bin/mihomo", "/usr/local/bin/mihomo",
-      "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo",
-      join(homedir(), ".pi", "agent", "state", "egress", "bin", "mihomo"));
+    list.push("mihomo", "/opt/homebrew/bin/mihomo", "/usr/local/bin/mihomo");
   } else {
-    list.push("mihomo", "/usr/local/bin/mihomo", "/usr/bin/mihomo",
-      join(homedir(), ".pi", "agent", "state", "egress", "bin", "mihomo"));
+    list.push("mihomo", "/usr/local/bin/mihomo", "/usr/bin/mihomo");
   }
   return list.filter(Boolean) as string[];
 }
+
+/** True when a path lives inside a desktop proxy client's installation. */
+export function isClientBundledBinary(path: string): boolean {
+  return /clash[- ]?verge|clash-verge-rev|verge-mihomo/iu.test(path);
+}
+
 
 /**
  * Resolve an egress binary. A profile may name one explicitly; otherwise the plugin reuses

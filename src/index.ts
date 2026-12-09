@@ -344,15 +344,22 @@ agy 接口: ${probe}`,
 
       if (sub === "doctor") {
         const engine = resolveEngineBinary();
+        const { isClientBundledBinary } = await import("./egress.ts");
+        const borrowed = engine ? isClientBundledBinary(engine) : false;
         const running = egressStatus().map((s) => `${s.accountId}:${s.port}${s.owned ? "" : "(外部)"}`).join(", ") || "无";
-        ctx.ui.notify(
-          [
-            `配置文件: ${accountsFile()}`,
-            `代理内核: ${engine ?? "未找到（/agy-account engine install 可下载，或自行安装）"}`,
-            `运行中实例: ${running}`,
-          ].join("\n"),
-          engine ? "info" : "warning",
-        );
+        const lines = [
+          `配置文件: ${accountsFile()}`,
+          `代理内核: ${engine ?? "未找到（/agy-account engine install 可下载，或设 PI_AGY_EGRESS_BIN）"}`,
+          `运行中实例: ${running}`,
+        ];
+        if (borrowed) {
+          lines.push(
+            "",
+            "⚠ 这个内核属于某个代理客户端：借用它会让该客户端以为已有内核在跑、后台服务起不来。",
+            "  请改用插件自带的内核（/agy-account engine install），或把 PI_AGY_EGRESS_BIN 指向独立副本。",
+          );
+        }
+        ctx.ui.notify(lines.join("\n"), borrowed ? "warning" : engine ? "info" : "warning");
         return;
       }
 

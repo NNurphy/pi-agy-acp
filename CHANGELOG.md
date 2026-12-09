@@ -4,6 +4,16 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.3] - 2026-12-05
+
+### Fixed
+
+- **The plugin no longer borrows a proxy client's bundled core.** Starting `verge-mihomo.exe` out of
+  the client's own installation made the client believe a core was already running, and its
+  background service then refused to start. The engine is now resolved from `PI_AGY_EGRESS_BIN`, the
+  plugin's own copy in `<state>/egress/bin/`, or `mihomo` on `PATH` — never from a client's directory.
+  `/agy-account doctor` warns if a client-bundled core is configured.
+
 ## [0.3.2] - 2026-12-05
 
 ### Fixed
