@@ -126,7 +126,7 @@ pi --list-models | grep agy-acp
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `PI_AGY_COMMAND` | 自动探测 | `agy` 可执行文件路径。自动探测先看各平台常见安装位置，再用 `PATH` 里的 `agy`。 |
+| `PI_AGY_COMMAND` | 自动探测 | `agy` 可执行文件路径。取值顺序：Pi 传给 provider 的环境 → 进程环境 → 各平台常见安装位置 → `PATH` 里的 `agy`。显式指定即按此执行，路径不对会直接报错，不会静默回退。 |
 | `PI_AGY_PROXY` | 未设 | 给 agy 子进程用的代理（`http://127.0.0.1:7890`）。仅在 `HTTPS_PROXY`/`HTTP_PROXY` 未设置时生效。 |
 | `PI_AGY_SKIP_PERMISSIONS` | `0` | `1` = 自动批准所有工具调用（`--dangerously-skip-permissions`）。只在可信工作区使用。 |
 | `PI_AGY_MODE` | agy 默认 | 执行模式：`default` / `accept-edits` / `auto` / `plan`。 |
@@ -139,6 +139,9 @@ pi --list-models | grep agy-acp
 | `PI_AGY_STATE_DIR` | `<pi agent 目录>/state` | 档案、模式选择、模型缓存所在目录。 |
 | `PI_AGY_ACCOUNTS_FILE` | `<state>/pi-agy-acp-accounts.json` | 账号档案文件。 |
 | `PI_AGY_ACCOUNT_SOURCE_FILE` | `~/.cockpit_tools/current_account.json` | `auto` 模式下用于识别当前账号的邮箱来源。 |
+| `PI_AGY_SPAWN_MAX_WINDOW` | `8` | 一个窗口内允许启动 agy 的次数，超过即拒绝。 |
+| `PI_AGY_SPAWN_WINDOW_SEC` | `600` | 上述窗口长度（秒）。 |
+| `PI_AGY_SPAWN_MAX_DAY` | `200` | 每日启动上限，到顶当天停。 |
 | `PI_AGY_EGRESS_BIN` | 未设 | 代理内核路径。否则用插件自己目录下的 `<state>/egress/bin/`，再退到 `PATH` 里的 `mihomo`；不会借用代理客户端自带的内核。 |
 
 ## 命令
@@ -156,8 +159,16 @@ pi --list-models | grep agy-acp
 | `/agy-account use <id>` | 没有账号管理器时，手动指定当前档案 |
 | `/agy-account stop <id>` | 立即停掉 managed 实例（档案保留） |
 | `/agy-account test <id>` · `doctor` · `engine install` | 检查出口、检查前置条件、下载代理内核 |
+| `/agy-acp-refresh` | 主动重读模型列表（会启动一次 agy 进程） |
 
 模式按工作目录记忆，重启后仍然有效。
+
+### 进程门禁
+
+Pi 与 pi-shell 都只能经本扩展启动 `agy`，所以“反复重试/反复重启”在这里被拦下：账号返回
+`403 Terms of Service` 后暂停启动 30 分钟；10 分钟内超过 8 次、或一天超过 200 次，直接拒绝并说明原因，
+不会静默重试。`/agy-acp-status` 会显示当前门禁状态与今日启动次数。正常使用碰不到：一轮对话复用会话
+只算一次，登录检查、列模型、看状态都不启动进程。
 
 ---
 
