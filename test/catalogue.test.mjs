@@ -84,3 +84,45 @@ test("the previous build's model file is read once, so upgrading starts nothing"
   assert.equal(fresh.readCatalogue().rows.length, 1);
   assert.equal(fresh.spawnLedger().spawned, 0);
 });
+
+test("the gate stops a start loop instead of letting it hammer agy", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-gate-"));
+  process.env.PI_AGY_STATE_DIR = dir;
+  const gate = await import(`../src/catalogue.ts?gate=${Date.now()}`);
+  const limits = { windowMs: 600_000, maxPerWindow: 3, maxPerDay: 100 };
+
+  assert.equal(gate.allowSpawn(Date.now(), limits).allowed, true);
+  for (let i = 0; i < 3; i += 1) gate.recordSpawn("session");
+
+  const blocked = gate.allowSpawn(Date.now(), limits);
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.why ?? "", /频繁/u);
+  assert.ok((blocked.waitMs ?? 0) > 0);
+});
+
+test("a terms refusal puts agy on cooldown, and success lifts it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-gate2-"));
+  process.env.PI_AGY_STATE_DIR = dir;
+  const gate = await import(`../src/catalogue.ts?gate2=${Date.now()}`);
+  const limits = { windowMs: 600_000, maxPerWindow: 50, maxPerDay: 100 };
+
+  gate.startCooldown(30 * 60_000, "账号被拒（403 Terms of Service）");
+  const blocked = gate.allowSpawn(Date.now(), limits);
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.why ?? "", /账号被拒/u);
+
+  gate.clearCooldown();
+  assert.equal(gate.allowSpawn(Date.now(), limits).allowed, true);
+});
+
+test("the daily budget is a hard stop", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-gate3-"));
+  process.env.PI_AGY_STATE_DIR = dir;
+  const gate = await import(`../src/catalogue.ts?gate3=${Date.now()}`);
+  const limits = { windowMs: 1, maxPerWindow: 1000, maxPerDay: 2 };
+  gate.recordSpawn("session");
+  gate.recordSpawn("session");
+  const blocked = gate.allowSpawn(Date.now(), limits);
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.why ?? "", /上限/u);
+});

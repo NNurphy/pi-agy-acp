@@ -9,7 +9,7 @@
 import { spawn } from "node:child_process";
 import { agyEnvironment, killProcessTree } from "./acp-client.ts";
 import { agyCommand } from "./config.ts";
-import { readCatalogue, recordRefreshFailure, recordSpawn, rememberCatalogue } from "./catalogue.ts";
+import { allowSpawn, readCatalogue, recordRefreshFailure, recordSpawn, rememberCatalogue } from "./catalogue.ts";
 import { parseModelRows, type AgyModelRow } from "./model-catalog.ts";
 
 let lastStderr = "";
@@ -44,6 +44,12 @@ export function refreshModels(
   options: { reason: string; signal?: AbortSignal },
 ): Promise<AgyModelRow[]> {
   if (inFlight) return inFlight;
+
+  const gate = allowSpawn();
+  if (!gate.allowed) {
+    // 门禁拒绝：不起进程，也不排队重试；由调用方把原因告诉人。
+    throw new Error(gate.why ?? "agy 启动被门禁拒绝");
+  }
 
   const value = new Promise<AgyModelRow[]>((resolve) => {
     let stdout = "";

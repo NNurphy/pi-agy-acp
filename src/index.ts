@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createProvider, registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { lastModelsStderr, readModelsCache, refreshModels } from "./models.ts";
-import { refreshAllowed, spawnLedger } from "./catalogue.ts";
+import { gateState, refreshAllowed, spawnLedger } from "./catalogue.ts";
 import { decideSignIn } from "./sign-in.ts";
 import { AGY_MODELS, API_ID, BASE_URL, buildModels, PROVIDER_ID } from "./model-catalog.ts";
 import { forget, liveSessions, setPermissionUi } from "./session.ts";
@@ -448,6 +448,11 @@ agy 接口: ${probe}`,
     handler: async (_args, ctx) => {
       const rows = readModelsCache();
       const ledger = spawnLedger();
+      const gate = gateState();
+      const gateNote =
+        gate.cooldownMs > 0
+          ? `gate: paused for ${Math.ceil(gate.cooldownMs / 60000)} min (account refused service)`
+          : `gate: ${gate.startsInWindow}/${gate.limits.maxPerWindow} starts in the last ${gate.limits.windowMs / 60000} min, ${ledger.spawned}/${gate.limits.maxPerDay} today`;
       const reasons = Object.entries(ledger.byReason).map(([reason, count]) => `${reason}=${count}`).join(", ") || "none";
       const sessions = liveSessions()
         .map((session) => `${session.agySessionId} model=${session.current.model} effort=${session.current.effort} mode=${session.current.mode}`)
@@ -456,6 +461,7 @@ agy 接口: ${probe}`,
         rows.length ? `agy ready, ${rows.length} models (from cache)` : "no catalogue yet (open a session, or /agy-acp-refresh)",
         `agy binary: ${describeAgyBinary(resolveAgyBinary(process.env, process.env))}`,
         `agy processes today: ${ledger.spawned} (${reasons})`,
+        gateNote,
         sessions || "no live sessions",
       ];
       ctx.ui.notify(lines.join("\n"), rows.length ? "info" : "warning");

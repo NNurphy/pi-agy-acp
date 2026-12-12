@@ -15,6 +15,7 @@ import { type AgySession, forget, getSession, openSession, rememberSession } fro
 import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
+import { clearCooldown, startCooldown } from "./catalogue.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
 import { BAILOUT_SENTENCE, classifyAgyLog, classifyBailoutText, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
 import { classifyReplyEnd } from "./bailout.ts";
@@ -439,6 +440,10 @@ export function streamAgyAcp(
             const failure: AgyFailure =
               classified ?? { kind: "network", retryable: true, raw: tail.sentence ?? BAILOUT_SENTENCE };
             if (!failure.retryable) {
+              if (failure.kind === "permission") {
+                // 账号级拒绝：继续拉起只会加重问题，冷却一段时间再试。
+                startCooldown(30 * 60_000, "账号被拒（403 Terms of Service）");
+              }
               lastFailure = failure;
               throw new Error(describeAgyFailure(failure));
             }
@@ -496,6 +501,7 @@ export function streamAgyAcp(
       }
       closeText();
 
+      clearCooldown(); // 这一轮正常结束，说明账号可用
       const usage = result.usage ?? {};
       output.usage.input = usage.inputTokens ?? 0;
       output.usage.output = usage.outputTokens ?? 0;

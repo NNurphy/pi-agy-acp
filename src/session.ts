@@ -1,5 +1,6 @@
 import { AcpConnection, type PermissionOutcome, type PermissionRequest, type PromptResult, type SessionInfo, type SessionUpdate } from "./acp-client.ts";
 import type { PromptBlock } from "./transcript.ts";
+import { allowSpawn } from "./catalogue.ts";
 import { rememberModelsFromSession } from "./models.ts";
 
 /** UI hooks the Pi extension installs; the provider has no direct UI access. */
@@ -51,6 +52,10 @@ export class AgySession {
   }
 
   async open(resumeId?: string): Promise<{ resumed: boolean }> {
+    // 门禁：启动 agy 前先确认不在冷却期、也没有超频。拒绝时直接失败并说明原因，不重试。
+    const gate = allowSpawn();
+    if (!gate.allowed) throw new Error(gate.why ?? "agy 启动被门禁拒绝");
+
     this.connection = new AcpConnection(this.env, this.cwd, {
       onUpdate: (_sessionId, update) => this.sink?.update(update),
       onPermission: (request) => this.askPermission(request),

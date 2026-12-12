@@ -25,6 +25,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follo
 - A failed refresh no longer retries on every request: backoff grows 30 s → 2 min → 10 min → 30 min.
 - Every agy start is counted per day by reason, shown by `/agy-acp-status`, so the process count can
   be compared with actual usage.
+- **A process gate refuses runaway starts.** Since Pi and pi-shell call agy through this extension, the
+  extension is where a loop has to stop: a `403 Terms of Service` pauses starts for 30 minutes, more
+  than 8 starts in 10 minutes or 200 in a day is refused, and every refusal is reported instead of
+  retried. Limits are configurable; `/agy-acp-status` shows the current gate.
 - **`PI_AGY_COMMAND` now holds on every path.** It was read from the provider environment only, so a
   session could run a different agy than `agy models` did — the variable silently did nothing for the
   session path. One resolver now answers for both: provider environment → process environment → usual

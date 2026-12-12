@@ -155,6 +155,23 @@ models: 8 (from cache)
 | `agy processes today` is far above the session count | something is starting agy repeatedly | check the reason split; `bootstrap`/`manual` should be rare |
 | `models: 0` | the catalogue was never learned | run one session, or `/agy-acp-refresh` once |
 
+## What the extension refuses to do
+
+Because Pi and pi-shell call agy through the extension, the extension is where a runaway has to be
+stopped. It refuses to start agy — and says why, instead of retrying — when:
+
+| Situation | Refusal |
+|---|---|
+| An account answered `403 Terms of Service` | a 30-minute pause; the message names the account restriction and the appeal page |
+| More than 8 starts within 10 minutes (default) | refused, with the count and the wait |
+| More than 200 starts in a day (default) | refused for the rest of the day |
+
+`/agy-acp-status` shows the gate (`starts in the last 10 min`, `today`) and any pause. Limits are
+configurable (`PI_AGY_SPAWN_MAX_WINDOW`, `PI_AGY_SPAWN_MAX_DAY`, `PI_AGY_SPAWN_WINDOW_SEC`).
+
+A healthy account never reaches them: one turn with a reused session is one start, and a sign-in
+check, a model list or a status query is none.
+
 **When testing** — never point a test at the real account or the real state:
 
 ```bash
