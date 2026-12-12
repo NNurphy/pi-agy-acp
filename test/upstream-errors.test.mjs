@@ -116,3 +116,17 @@ test("agy's canned failure reply is recognised", async () => {
   assert.equal(couldBeBailoutStart("There"), true);
   assert.equal(couldBeBailoutStart("Here is the plan"), false);
 });
+
+test("an account disabled for a ToS violation is not a network problem", async () => {
+  const { classifyAgyLog, describeAgyFailure } = await import("../src/upstream-errors.ts");
+  const line =
+    "E1212 15:10:53 errorreport.go:282] agent executor error: generating and executing: transport error " +
+    "(PermissionDenied, HTTP 403): This service has been disabled in this account for violation of " +
+    "Terms of Service. Please submit an appeal to continue using this product.";
+  const failure = classifyAgyLog(line);
+  assert.equal(failure.kind, "permission");
+  assert.equal(failure.retryable, false, "a suspension must never be retried automatically");
+  const message = describeAgyFailure(failure);
+  assert.match(message, /antigravity\.google\.com\/appeal/u);
+  assert.ok(!/连接中断/u.test(message), "must not be reported as a connection problem");
+});

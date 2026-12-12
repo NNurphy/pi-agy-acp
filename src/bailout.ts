@@ -1,11 +1,19 @@
 /**
- * agy's failure sentence arrives as ordinary reply text: sometimes as the whole reply, more often
- * appended to the end of a long one. This filter holds back the tail of the stream so the sentence
- * can be removed wherever it lands, and reports whether one was seen.
+ * agy writes its own error sentences into the reply as if they were model output. Two shapes occur:
  *
- * Everything else passes through unchanged, in order.
+ * - the whole reply is the sentence (and, for a suspension, an appeal URL after it)
+ * - a long reply has the sentence appended at the end
+ *
+ * This filter holds back just enough text to catch both, so nothing reaches the transcript as
+ * content and the caller learns which sentence it was. Everything else passes through unchanged.
  */
-import { BAILOUT_SENTENCE, normalizeBailoutText } from "./upstream-errors.ts";
+import {
+  BAILOUT_SENTENCE,
+  SUSPENDED_SENTENCE,
+  couldBeBailoutStart,
+  isBailoutReply,
+  normalizeBailoutText,
+} from "./upstream-errors.ts";
 
 /** How much trailing text is held back — comfortably longer than the sentence itself. */
 const WINDOW = 160;
@@ -14,47 +22,59 @@ export interface TailFilter {
   /** Text that is safe to show now (everything except the held-back tail). */
   push(chunk: string): string;
   /** Release the tail with the sentence removed. */
-  finish(): { emit: string; sawBailout: boolean };
+  finish(): { emit: string; sawBailout: boolean; sentence?: string };
 }
 
-function stripSentence(text: string): { text: string; found: boolean } {
-  // agy writes the sentence last, so only a trailing occurrence is ours to remove. A reply that
-  // merely quotes it mid-text is left alone.
-  const trimmedEnd = text.replace(/\s+$/u, "");
-  const end = trimmedEnd.length;
+/** Remove a trailing occurrence of the network sentence, leaving the reply itself intact. */
+function stripTrailingSentence(text: string): { text: string; found: boolean; sentence?: string } {
+  const trimmed = text.replace(/\s+$/u, "");
   const needle = BAILOUT_SENTENCE;
-  const index = end - needle.length;
+  const index = trimmed.length - needle.length;
   if (index < 0) return { text, found: false };
 
-  const candidate = normalizeBailoutText(trimmedEnd.slice(Math.max(0, index - 2), end));
+  const candidate = normalizeBailoutText(trimmed.slice(Math.max(0, index - 2)));
   if (!candidate.endsWith(normalizeBailoutText(needle))) return { text, found: false };
 
-  const cleaned = trimmedEnd.slice(0, index).replace(/[\s⚠️!]+$/u, "");
-  return { text: cleaned ? cleaned + String.fromCharCode(10) : "", found: true };
+  const cleaned = trimmed.slice(0, index).replace(/[\s\u26a0\ufe0f!]+$/u, "");
+  return { text: cleaned ? cleaned + String.fromCharCode(10) : "", found: true, sentence: needle };
 }
-
 
 export function createTailFilter(window = WINDOW): TailFilter {
   let pending = "";
-  let sawBailout = false;
+  let emitted = false;
 
   return {
     push(chunk: string): string {
       if (!chunk) return "";
       pending += chunk;
+      if (!emitted) {
+        // Nothing has been shown yet: while the text could still turn out to be one of agy's
+        // error sentences, hold it back instead of streaming it into the transcript.
+        if (isBailoutReply(pending) || couldBeBailoutStart(pending)) return "";
+        emitted = true;
+      }
       if (pending.length <= window) return "";
       const out = pending.slice(0, pending.length - window);
       pending = pending.slice(pending.length - window);
       return out;
     },
-    finish(): { emit: string; sawBailout: boolean } {
-      const { text, found } = stripSentence(pending);
+
+    finish(): { emit: string; sawBailout: boolean; sentence?: string } {
+      const all = pending;
       pending = "";
-      if (found) sawBailout = true;
-      return { emit: text, sawBailout };
+      if (!emitted && isBailoutReply(all)) {
+        // The entire reply was agy's error sentence: show nothing, report which one it was.
+        const sentence = /service has been disabled/iu.test(all) ? SUSPENDED_SENTENCE : BAILOUT_SENTENCE;
+        return { emit: "", sawBailout: true, sentence };
+      }
+      const stripped = stripTrailingSentence(all);
+      emitted = true;
+      if (stripped.found) return { emit: stripped.text, sawBailout: true, sentence: stripped.sentence };
+      return { emit: all, sawBailout: false };
     },
   };
 }
+
 /**
  * Where a reply stopped tells us whether the work was finished:
  * - `empty`: nothing but the failure sentence

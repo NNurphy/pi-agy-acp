@@ -35,14 +35,22 @@ function writeModelsCache(rows: AgyModelRow[]): void {
 
 let cache: { expires: number; value: Promise<AgyModelRow[]> } | undefined;
 
+/** stderr of the most recent `agy models` run — used to tell "signed out" from "network failed". */
+let lastStderr = "";
+
+export function lastModelsStderr(): string {
+  return lastStderr;
+}
+
 /** `agy models`: proves agy is installed and signed in, and lists the catalog. */
 export function captureAgyModels(env: Record<string, string | undefined>, signal?: AbortSignal): Promise<AgyModelRow[]> {
   if (cache && cache.expires > Date.now()) return cache.value;
   const value = new Promise<AgyModelRow[]>((resolve) => {
     let stdout = "";
+    let stderr = "";
     let child;
     try {
-      child = spawn(agyCommand(env), ["models"], { env: agyEnvironment(env), windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn(agyCommand(env), ["models"], { env: agyEnvironment(env), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     } catch {
       resolve([]);
       return;
@@ -51,9 +59,11 @@ export function captureAgyModels(env: Record<string, string | undefined>, signal
     const onAbort = () => killProcessTree(child);
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout?.on("data", (chunk) => (stdout += chunk));
+    child.stderr?.on("data", (chunk) => (stderr = `${stderr}${chunk}`.slice(-2000)));
     const done = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      lastStderr = stderr;
       resolve(parseModelRows(stdout));
     };
     child.once("error", done);

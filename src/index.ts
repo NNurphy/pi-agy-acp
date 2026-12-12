@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createProvider, registerSessionResourceCleanup } from "@earendil-works/pi-ai";
-import { captureAgyModels, readModelsCache } from "./models.ts";
+import { captureAgyModels, lastModelsStderr, readModelsCache } from "./models.ts";
+import { decideSignIn } from "./sign-in.ts";
 import { AGY_MODELS, API_ID, BASE_URL, buildModels, PROVIDER_ID } from "./model-catalog.ts";
 import { forget, liveSessions, setPermissionUi } from "./session.ts";
 import { describeTool, streamAgyAcp } from "./stream.ts";
@@ -51,18 +52,38 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
           name: "agy sign-in",
           async check({ signal }) {
             const rows = await captureAgyModels(modelEnv(), signal);
-            return rows.length ? { type: "oauth", source: "Antigravity CLI sign-in" } : undefined;
+            // 空目录不等于"没登录"：`agy models` 在请求失败（超时/EOF）时也返回空。
+            // 只有 agy 明确说未登录才拒绝凭据，否则用上次成功过的目录作证。
+            const verdict = decideSignIn({
+              models: rows.length,
+              stderr: lastModelsStderr(),
+              cached: readModelsCache().length,
+            });
+            if (verdict === "signed-out") return undefined;
+            return {
+              type: "oauth",
+              source: verdict === "signed-in" ? "Antigravity CLI sign-in" : "Antigravity CLI sign-in (unverified)",
+            };
           },
           async resolve() {
             return { auth: { apiKey: "external-process" }, source: "Antigravity CLI" };
           },
         },
       },
-      // 空列表 = 只用 `agy models` 的实际结果，避免显示已下线的模型
-      models: [],
+      // 用上次成功抓到的目录占位；`agy models` 拿到新结果后再替换。
+      // 空列表会让「列目录失败」（超时/EOF）时整个 provider 一个模型都不显示。
+      models: buildModels(readModelsCache()),
       async fetchModels({ signal }) {
         const models = buildModels(await captureAgyModels(modelEnv(), signal));
-        discovered = new Set(models.map((model) => model.id));
+        // An empty result means the catalogue could not be read (timeout / EOF), not that the
+        // account has no models. Recording an empty set here would filter every model out of the
+        // list; keep the previous knowledge and answer with what we already know.
+        if (models.length) {
+          discovered = new Set(models.map((model) => model.id));
+          return models;
+        }
+        const cached = buildModels(readModelsCache());
+        if (cached.length) return cached;
         return models;
       },
       filterModels(models) {

@@ -16,8 +16,9 @@ import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
-import { BAILOUT_SENTENCE, classifyAgyLog, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
-import { classifyReplyEnd, createTailFilter } from "./bailout.ts";
+import { BAILOUT_SENTENCE, classifyAgyLog, classifyBailoutText, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
+import { classifyReplyEnd } from "./bailout.ts";
+import { createReplyStream } from "./reply-stream.ts";
 import { catalogueFailureEvidence } from "./agy-log.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -292,7 +293,12 @@ export function streamAgyAcp(
       let thinking: ThinkingContent | undefined;
       const tools = new Map<string, AcpToolCall>();
       /** agy 把上游失败当成回复文本交回来（整段，或挂在长回复末尾）；扣住尾部一段再输出。 */
-      const tailFilter = createTailFilter();
+      const replyStream = createReplyStream({
+        beforeText: () => {
+          if (text && text.text.endsWith(String.fromCharCode(10)) && text.text.trimEnd().split(String.fromCharCode(10)).pop()?.startsWith("> ")) appendText(String.fromCharCode(10));
+        },
+        appendText,
+      });
 
       const closeText = () => {
         if (!text) return;
@@ -340,12 +346,12 @@ export function streamAgyAcp(
       const sink = {
         update(update: SessionUpdate) {
           switch (update.sessionUpdate) {
-            case "agent_message_chunk":
-              if (update.content?.type === "text") {
-                if (text && text.text.endsWith("\n") && text.text.trimEnd().split("\n").pop()?.startsWith("> ")) appendText("\n");
-                appendText(update.content.text ?? "");
-              }
+            case "agent_message_chunk": {
+              if (update.content?.type !== "text") break;
+              // agy 会把错误文案当回复写回来；过滤在 replyStream 内完成。
+              replyStream.agentText(update.content.text ?? "");
               break;
+            }
             case "agent_thought_chunk":
               if (update.content?.type === "text") appendThinking(update.content.text ?? "");
               break;
@@ -425,9 +431,16 @@ export function streamAgyAcp(
       for (let attempt = 0; ; attempt++) {
         try {
           result = await runAttempt(nextBlocks);
-          const tail = tailFilter.finish();
-          if (tail.emit) appendText(tail.emit);
+          const tail = replyStream.finish();
           if (tail.sawBailout) {
+            // agy 的兜底文案本身就是一条错误：先按原文判类型（账号停用是不可重试的，重试无用）。
+            const classified = tail.sentence ? classifyBailoutText(tail.sentence) : undefined;
+            const failure: AgyFailure =
+              classified ?? { kind: "network", retryable: true, raw: tail.sentence ?? BAILOUT_SENTENCE };
+            if (!failure.retryable) {
+              lastFailure = failure;
+              throw new Error(describeAgyFailure(failure));
+            }
             const replyText = output.content
               .filter((block) => block.type === "text")
               .map((block) => block.text)
@@ -435,8 +448,8 @@ export function streamAgyAcp(
             const end = classifyReplyEnd(replyText);
             if (end === "empty" || end === "unfinished") {
               // 没写出任何结论，或停在 agy 自己的工具输出上：这一轮显然没做完，直接续。
-              lastFailure = { kind: "network", retryable: true, raw: BAILOUT_SENTENCE };
-              throw new Error(describeAgyFailure(lastFailure));
+              lastFailure = failure;
+              throw new Error(describeAgyFailure(failure));
             }
             if (end === "unclear") {
               // 说不准是否写完：保留正文，如实提示一句。

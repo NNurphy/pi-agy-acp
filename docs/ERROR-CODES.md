@@ -48,6 +48,16 @@ It is never shown as content. Where the reply *stopped* decides what happens nex
 | ordinary prose or a question | it finished; the sentence came from a later call | keep the reply, drop the sentence, say nothing |
 | anything else | cannot tell | keep the reply and add one line saying it may be incomplete |
 
+A second sentence behaves the same way and must not be retried:
+
+```
+⚠ This service has been disabled in this account for violation of Terms of Service.
+```
+
+It is agy's way of reporting an account-level `403`, so the reply is not shown as content and the
+message says the restriction is on the account, with the appeal address. Listing models can still
+work while this is in place — the restriction applies to generation.
+
 ## Kinds
 
 | Kind | Retryable | Matched text (abridged) | Meaning | Suggested action |

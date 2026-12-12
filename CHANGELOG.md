@@ -4,19 +4,27 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
-## [0.3.5] - 2026-12-10
+## [0.3.5] - 2026-12-12
 
 ### Fixed
 
-- **`Unknown model ID` was a network failure in disguise.** When agy cannot reach Google, its
-  `loadCodeAssist` call fails (`... : EOF`), so `session/new` returns an empty model catalogue — and
-  agy validates model ids against that catalogue, rejecting every model as unknown. The plugin now
-  reads the agy child's own log and reports the dropped connection instead of "Unknown model ID",
-  treats it as a retryable network failure, and waits briefly for the catalogue before naming a model.
-- **A model the current account does not offer now says so**, naming the model and listing what the
-  account does offer.
-- A session whose active account changed is rebuilt (agy binds its credential at start), instead of
-  being reused with the previous account's catalogue.
+- **The failure-sentence filter was never fed.** It was created and finished, but streamed text never
+  went through it, so the guarantee added in 0.3.4 was silently dead and the sentence still appeared
+  in replies. Filtering now lives in `reply-stream.ts` with an end-to-end test that feeds chunks in
+  and checks what comes out.
+- **An account restriction was reported as a network problem.** `HTTP 403` /
+  `PermissionDenied` / `Terms of Service` lines were classified as a retryable connection failure, so
+  the extension retried and advised checking the proxy. They are now a non-retryable permission
+  failure, and the account notice `This service has been disabled …` is recognised as agy's own
+  error sentence: it is never shown as the reply, and the message points at the appeal page.
+- **A network hiccup could empty the model list.** `fetchModels` recorded an empty catalogue as "this
+  account has no models" and filtered everything out; the provider was also registered with an empty
+  list. Both now fall back to the last catalogue read successfully.
+- **The sign-in check treated an empty catalogue as signed out**, which surfaced as
+  `No API key found`. Only an explicit sign-out now refuses the credential; a failed catalogue read
+  falls back to the stored copy.
+- The local build's `config.ts` was missing `stateDir`, so the cached catalogue was always read from
+  the wrong path.
 
 ## [0.3.4] - 2026-12-09
 

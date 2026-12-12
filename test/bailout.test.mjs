@@ -60,3 +60,24 @@ test("where a reply stopped decides what happens next", async () => {
   // neither: keep the content and say so
   assert.equal(classifyReplyEnd("## 下一步"), "unclear");
 });
+
+test("a suspension notice is not shown as an answer and is not retried", async () => {
+  const { createTailFilter } = await import("../src/bailout.ts");
+  const { classifyBailoutText, SUSPENDED_SENTENCE } = await import("../src/upstream-errors.ts");
+  const text =
+    "⚠ This service has been disabled in this account for violation of Terms of Service. " +
+    "Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal";
+
+  const filter = createTailFilter();
+  let shown = "";
+  for (let i = 0; i < text.length; i += 30) shown += filter.push(text.slice(i, i + 30));
+  const tail = filter.finish();
+  shown += tail.emit;
+
+  assert.equal(shown.trim(), "", "the notice must not reach the transcript as content");
+  assert.equal(tail.sawBailout, true);
+  assert.equal(tail.sentence, SUSPENDED_SENTENCE);
+  const failure = classifyBailoutText(tail.sentence);
+  assert.equal(failure.kind, "permission");
+  assert.equal(failure.retryable, false);
+});

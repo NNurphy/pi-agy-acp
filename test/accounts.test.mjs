@@ -86,3 +86,11 @@ test("a bare account name is completed to a Gmail address", async () => {
   assert.equal(normalizeEmail("someone@other.com"), "someone@other.com");
   assert.equal(normalizeEmail(""), "");
 });
+
+test("an empty catalogue from a network failure is not 'not signed in'", async () => {
+  const { decideSignIn } = await import("../src/sign-in.ts");
+  assert.equal(decideSignIn({ models: 12, stderr: "", cached: 0 }), "signed-in");
+  assert.equal(decideSignIn({ models: 0, stderr: "Post ...: EOF", cached: 20 }), "signed-in");
+  assert.equal(decideSignIn({ models: 0, stderr: "You are not logged into Antigravity.", cached: 20 }), "signed-out");
+  assert.equal(decideSignIn({ models: 0, stderr: "", cached: 0 }), "unknown");
+});
