@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createProvider, registerSessionResourceCleanup } from "@earendil-works/pi-ai";
-import { captureAgyModels, lastModelsStderr, readModelsCache } from "./models.ts";
+import { lastModelsStderr, readModelsCache, refreshModels } from "./models.ts";
+import { refreshAllowed, spawnLedger } from "./catalogue.ts";
 import { decideSignIn } from "./sign-in.ts";
 import { AGY_MODELS, API_ID, BASE_URL, buildModels, PROVIDER_ID } from "./model-catalog.ts";
 import { forget, liveSessions, setPermissionUi } from "./session.ts";
@@ -50,19 +51,17 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
       auth: {
         apiKey: {
           name: "agy sign-in",
-          async check({ signal }) {
-            const rows = await captureAgyModels(modelEnv(), signal);
-            // 空目录不等于"没登录"：`agy models` 在请求失败（超时/EOF）时也返回空。
-            // 只有 agy 明确说未登录才拒绝凭据，否则用上次成功过的目录作证。
-            const verdict = decideSignIn({
-              models: rows.length,
-              stderr: lastModelsStderr(),
-              cached: readModelsCache().length,
-            });
-            if (verdict === "signed-out") return undefined;
+          async check() {
+            // 纯本地判断：有目录（来自真实会话或显式刷新）即视为已配置。
+            // 这里绝不起 agy 进程——它会被 Pi 的状态查询按轮询节奏调用。
+            const rows = readModelsCache();
+            if (rows.length) return { type: "oauth", source: "Antigravity CLI sign-in" };
+            const gate = refreshAllowed();
             return {
               type: "oauth",
-              source: verdict === "signed-in" ? "Antigravity CLI sign-in" : "Antigravity CLI sign-in (unverified)",
+              source: gate.allowed
+                ? "Antigravity CLI (no catalogue yet — run /agy-acp-refresh)"
+                : "Antigravity CLI (catalogue unavailable, retry later)",
             };
           },
           async resolve() {
@@ -74,16 +73,18 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
       // 空列表会让「列目录失败」（超时/EOF）时整个 provider 一个模型都不显示。
       models: buildModels(readModelsCache()),
       async fetchModels({ signal }) {
-        const models = buildModels(await captureAgyModels(modelEnv(), signal));
-        // An empty result means the catalogue could not be read (timeout / EOF), not that the
-        // account has no models. Recording an empty set here would filter every model out of the
-        // list; keep the previous knowledge and answer with what we already know.
-        if (models.length) {
-          discovered = new Set(models.map((model) => model.id));
-          return models;
+        // 只用已知目录；绝不因为"列表刷新"而启动 agy。
+        const known = buildModels(readModelsCache());
+        if (known.length) {
+          discovered = new Set(known.map((model) => model.id));
+          return known;
         }
-        const cached = buildModels(readModelsCache());
-        if (cached.length) return cached;
+        // 首次运行（还没有目录）才允许一次 bootstrap，且受失败退避约束。
+        const gate = refreshAllowed();
+        if (!gate.allowed) return [];
+        const rows = await refreshModels(modelEnv(), { reason: "bootstrap", signal });
+        const models = buildModels(rows);
+        if (models.length) discovered = new Set(models.map((model) => model.id));
         return models;
       },
       filterModels(models) {
@@ -422,14 +423,40 @@ agy 接口: ${probe}`,
     },
   });
 
+  pi.registerCommand("agy-acp-refresh", {
+    description: "Re-read the model catalogue from agy (starts one agy process)",
+    handler: async (_args, ctx) => {
+      const gate = refreshAllowed();
+      if (!gate.allowed) {
+        ctx.ui.notify(
+          `上次刷新失败，${Math.ceil((gate.waitMs - (Date.now() - 0)) / 1000) > 0 ? "稍后" : "现在"}再试（已连续失败 ${gate.attempts} 次，间隔 ${Math.round(gate.waitMs / 1000)}s）`,
+          "warning",
+        );
+        return;
+      }
+      const rows = await refreshModels(process.env, { reason: "manual", signal: ctx.signal });
+      ctx.ui.notify(
+        rows.length ? `${rows.length} 个模型已刷新` : `刷新失败：${lastModelsStderr().slice(0, 200) || "agy models 没有返回内容"}`,
+        rows.length ? "info" : "error",
+      );
+    },
+  });
+
   pi.registerCommand("agy-acp-status", {
     description: "Show agy ACP sessions",
     handler: async (_args, ctx) => {
-      const rows = await captureAgyModels(process.env, ctx.signal);
+      const rows = readModelsCache();
+      const ledger = spawnLedger();
+      const reasons = Object.entries(ledger.byReason).map(([reason, count]) => `${reason}=${count}`).join(", ") || "none";
       const sessions = liveSessions()
         .map((session) => `${session.agySessionId} model=${session.current.model} effort=${session.current.effort} mode=${session.current.mode}`)
         .join("\n");
-      ctx.ui.notify(rows.length ? `agy ready, ${rows.length} models\n${sessions || "no live sessions"}` : "agy not ready (run `agy` to sign in)", rows.length ? "info" : "error");
+      const lines = [
+        rows.length ? `agy ready, ${rows.length} models (from cache)` : "no catalogue yet (open a session, or /agy-acp-refresh)",
+        `agy processes today: ${ledger.spawned} (${reasons})`,
+        sessions || "no live sessions",
+      ];
+      ctx.ui.notify(lines.join("\n"), rows.length ? "info" : "warning");
     },
   });
 }

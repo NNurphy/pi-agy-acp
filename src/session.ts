@@ -1,5 +1,6 @@
 import { AcpConnection, type PermissionOutcome, type PermissionRequest, type PromptResult, type SessionInfo, type SessionUpdate } from "./acp-client.ts";
 import type { PromptBlock } from "./transcript.ts";
+import { rememberModelsFromSession } from "./models.ts";
 
 /** UI hooks the Pi extension installs; the provider has no direct UI access. */
 export interface PermissionUi {
@@ -65,6 +66,7 @@ export class AgySession {
         this.info.sessionId ??= resumeId;
         this.agySessionId = resumeId;
         this.readCurrent();
+        rememberModelsFromSession(this.info.models?.availableModels);
         return { resumed: true };
       } catch {
         // Fall back to a new session below.
@@ -80,6 +82,8 @@ export class AgySession {
     }
     this.agySessionId = this.info.sessionId;
     this.readCurrent();
+    // 会话已经拿到了模型目录，顺手记下来：以后列模型/查登录态都不必再起 agy。
+    rememberModelsFromSession(this.info.models?.availableModels);
     return { resumed: false };
   }
 

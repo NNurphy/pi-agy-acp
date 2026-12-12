@@ -1,78 +1,91 @@
+/**
+ * Model catalogue access.
+ *
+ * Starting `agy` is expensive: it boots a language server. So the catalogue is remembered from what
+ * a real session already reports, and `agy models` is only run on an explicit refresh — never from a
+ * sign-in check, never from a model-list request. `src/catalogue.ts` owns the state and the process
+ * budget.
+ */
 import { spawn } from "node:child_process";
 import { agyEnvironment, killProcessTree } from "./acp-client.ts";
 import { agyCommand } from "./config.ts";
+import { readCatalogue, recordRefreshFailure, recordSpawn, rememberCatalogue } from "./catalogue.ts";
 import { parseModelRows, type AgyModelRow } from "./model-catalog.ts";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { stateDir } from "./config.ts";
 
-/** Last successful catalogue; seeds the provider at startup so `--model` resolves immediately. */
-function cacheFile(): string {
-  return join(stateDir(), "pi-agy-acp-models.json");
-}
-
-export function readModelsCache(): AgyModelRow[] {
-  try {
-    const file = cacheFile();
-    if (!existsSync(file)) return [];
-    const rows = JSON.parse(readFileSync(file, "utf8")) as AgyModelRow[];
-    return Array.isArray(rows) ? rows.filter((r) => r && typeof r.id === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeModelsCache(rows: AgyModelRow[]): void {
-  try {
-    const file = cacheFile();
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `${JSON.stringify(rows, null, 2)}
-`, "utf8");
-  } catch {
-    /* cache is best-effort */
-  }
-}
-
-let cache: { expires: number; value: Promise<AgyModelRow[]> } | undefined;
-
-/** stderr of the most recent `agy models` run — used to tell "signed out" from "network failed". */
 let lastStderr = "";
 
+/** stderr of the most recent `agy models` run — used to tell "signed out" from "network failed". */
 export function lastModelsStderr(): string {
   return lastStderr;
 }
 
-/** `agy models`: proves agy is installed and signed in, and lists the catalog. */
-export function captureAgyModels(env: Record<string, string | undefined>, signal?: AbortSignal): Promise<AgyModelRow[]> {
-  if (cache && cache.expires > Date.now()) return cache.value;
+/** The catalogue as last learned. Never starts agy. */
+export function readModelsCache(): AgyModelRow[] {
+  return readCatalogue().rows.map((row) => ({ id: row.id, label: row.label }));
+}
+
+/** Called by a session that already knows the models: costs no extra process. */
+export function rememberModelsFromSession(models: Array<{ modelId?: string; name?: string }> | undefined): void {
+  const rows = (models ?? [])
+    .filter((model) => typeof model?.modelId === "string" && model.modelId)
+    .map((model) => ({ id: model.modelId as string, label: model.name ?? (model.modelId as string) }));
+  rememberCatalogue(rows, "session");
+}
+
+let inFlight: Promise<AgyModelRow[]> | undefined;
+
+/**
+ * Explicit refresh — the only place that starts `agy models`.
+ *
+ * `reason` is recorded in the daily ledger so the process count can be explained later.
+ */
+export function refreshModels(
+  env: Record<string, string | undefined>,
+  options: { reason: string; signal?: AbortSignal },
+): Promise<AgyModelRow[]> {
+  if (inFlight) return inFlight;
+
   const value = new Promise<AgyModelRow[]>((resolve) => {
     let stdout = "";
     let stderr = "";
+    recordSpawn(options.reason);
     let child;
     try {
-      child = spawn(agyCommand(env), ["models"], { env: agyEnvironment(env), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(agyCommand(env), ["models"], {
+        env: agyEnvironment(env),
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
     } catch {
+      recordRefreshFailure();
       resolve([]);
       return;
     }
+
     const timer = setTimeout(() => killProcessTree(child), 60_000);
     const onAbort = () => killProcessTree(child);
-    signal?.addEventListener("abort", onAbort, { once: true });
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
     child.stdout?.on("data", (chunk) => (stdout += chunk));
     child.stderr?.on("data", (chunk) => (stderr = `${stderr}${chunk}`.slice(-2000)));
+
     const done = () => {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
+      options.signal?.removeEventListener("abort", onAbort);
       lastStderr = stderr;
-      resolve(parseModelRows(stdout));
+      const rows = parseModelRows(stdout);
+      if (rows.length) rememberCatalogue(rows, "cli");
+      else recordRefreshFailure();
+      resolve(rows);
     };
     child.once("error", done);
     child.once("close", done);
+
+    value.finally(() => {
+      if (inFlight === value) inFlight = undefined;
+    });
   });
-  cache = { expires: Date.now() + 60_000, value };
-  value.then((rows) => {
-    if (rows.length) writeModelsCache(rows);
-    else if (cache?.value === value) cache = undefined;
-  });
+
+  inFlight = value;
   return value;
 }

@@ -297,7 +297,8 @@ export function streamAgyAcp(
         beforeText: () => {
           if (text && text.text.endsWith(String.fromCharCode(10)) && text.text.trimEnd().split(String.fromCharCode(10)).pop()?.startsWith("> ")) appendText(String.fromCharCode(10));
         },
-        appendText,
+        // Forward lazily: appendText is declared below this point.
+        appendText: (delta: string) => appendText(delta),
       });
 
       const closeText = () => {

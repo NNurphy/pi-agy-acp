@@ -4,6 +4,32 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.6] - 2026-12-12
+
+### Changed
+
+- **agy is only started for real work.** The model catalogue used to be re-read by a sign-in check, a
+  model-list request and the status command — each of those started a full agy process, and a failed
+  read invalidated the cache so the next request started another one. On a measured day this produced
+  687 agy starts against 20 actual sessions.
+- The catalogue is now remembered from what an agy session already reports (no extra process) and
+  read from disk everywhere else:
+  | Path | Before | Now |
+  |---|---|---|
+  | sign-in check | 1 process | 0 |
+  | model list | 1 process | 0 |
+  | `/agy-acp-status` | 1 process | 0 |
+  | opening or resuming a session | 1 + 1 | 1 |
+- `/agy-acp-refresh` re-reads the catalogue on demand; it is the only command that starts agy for
+  this purpose.
+- A failed refresh no longer retries on every request: backoff grows 30 s → 2 min → 10 min → 30 min.
+- Every agy start is counted per day by reason, shown by `/agy-acp-status`, so the process count can
+  be compared with actual usage.
+
+### Fixed
+
+- The reply filter crashed when a turn streamed (`Cannot access 'appendText' before initialization`).
+
 ## [0.3.5] - 2026-12-12
 
 ### Fixed
