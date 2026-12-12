@@ -7,6 +7,7 @@ import { AGY_MODELS, API_ID, BASE_URL, buildModels, PROVIDER_ID } from "./model-
 import { forget, liveSessions, setPermissionUi } from "./session.ts";
 import { describeTool, streamAgyAcp } from "./stream.ts";
 import type { PermissionOutcome, PermissionRequest } from "./acp-client.ts";
+import { describeAgyBinary, resolveAgyBinary } from "./agy-binary.ts";
 import { skipPermissions } from "./config.ts";
 import { getMode, MODES, setMode } from "./mode.ts";
 import { accountsFile, currentAccountEmail, loadAccounts, normalizeEmail, resolveActiveAccount, saveAccounts, setManualAccount, validateProfile, type AccountProfile } from "./accounts.ts";
@@ -453,6 +454,7 @@ agy 接口: ${probe}`,
         .join("\n");
       const lines = [
         rows.length ? `agy ready, ${rows.length} models (from cache)` : "no catalogue yet (open a session, or /agy-acp-refresh)",
+        `agy binary: ${describeAgyBinary(resolveAgyBinary(process.env, process.env))}`,
         `agy processes today: ${ledger.spawned} (${reasons})`,
         sessions || "no live sessions",
       ];

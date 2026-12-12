@@ -7,6 +7,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveAgyBinary, type AgyBinary } from "./agy-binary.ts";
 
 /** Windows environment keys are case-insensitive; compare that way. */
 export function envValue(env: Record<string, string | undefined>, name: string): string | undefined {
@@ -29,25 +30,31 @@ function truthy(raw: string | undefined, fallback: boolean): boolean {
  * On Windows an absolute `.exe` path matters: `CreateProcess` cannot run `.cmd` shims,
  * and applications launched from a desktop shortcut inherit a stale PATH.
  */
-export function agyCommand(env: Record<string, string | undefined>): string {
-  const configured = envValue(env, "PI_AGY_COMMAND");
-  if (configured) return configured;
-  const candidates =
-    process.platform === "win32"
-      ? [
-          join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "agy", "bin", "agy.exe"),
-          join(homedir(), "AppData", "Local", "agy", "bin", "agy.exe"),
-        ]
-      : [join(homedir(), ".local", "bin", "agy"), "/usr/local/bin/agy", "/opt/homebrew/bin/agy"];
-  for (const candidate of candidates) {
-    try {
-      if (existsSync(candidate)) return candidate;
-    } catch {
-      // ignore and try the next candidate
-    }
-  }
-  return "agy";
+/**
+ * Resolve the agy binary for one call. `env` is what Pi passed for this provider (may be empty);
+ * the process environment is consulted next, so an exported `PI_AGY_COMMAND` always holds.
+ */
+let remembered: AgyBinary | undefined;
+
+function rememberAgyBinary(binary: AgyBinary): AgyBinary {
+  remembered = binary;
+  return binary;
 }
+
+export function resolveAgy(env: Record<string, string | undefined>): AgyBinary {
+  return rememberAgyBinary(resolveAgyBinary(env, process.env));
+}
+
+/** Shorthand kept for the spawn sites. */
+export function agyCommand(env: Record<string, string | undefined>): string {
+  return resolveAgy(env).path;
+}
+
+/** The most recent resolution, so diagnostics can explain what actually ran. */
+export function lastAgyBinary(): AgyBinary | undefined {
+  return remembered;
+}
+
 
 /**
  * Optional isolated HOME for agy (`PI_AGY_HOME`). Unset means agy uses the real home, so

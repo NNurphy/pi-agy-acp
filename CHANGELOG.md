@@ -25,6 +25,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follo
 - A failed refresh no longer retries on every request: backoff grows 30 s → 2 min → 10 min → 30 min.
 - Every agy start is counted per day by reason, shown by `/agy-acp-status`, so the process count can
   be compared with actual usage.
+- **`PI_AGY_COMMAND` now holds on every path.** It was read from the provider environment only, so a
+  session could run a different agy than `agy models` did — the variable silently did nothing for the
+  session path. One resolver now answers for both: provider environment → process environment → usual
+  install location → `agy` on `PATH`. An explicit value is used as given (a wrong path fails loudly
+  rather than falling back), and `/agy-acp-status` prints which binary is in use and why.
 
 ### Fixed
 

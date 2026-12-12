@@ -134,7 +134,7 @@ Every setting is optional.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PI_AGY_COMMAND` | auto-detected | Path to the `agy` executable. Auto-detection checks the platform's usual install location, then `agy` on `PATH`. |
+| `PI_AGY_COMMAND` | auto-detected | Path to the `agy` executable. Read from the provider environment first, then the process environment; otherwise the platform's usual install location, then `agy` on `PATH`. An explicit value is used as given — a wrong path fails loudly. |
 | `PI_AGY_PROXY` | unset | Proxy for the agy child process (`http://127.0.0.1:7890`). Only applied when `HTTPS_PROXY`/`HTTP_PROXY` are not already set. |
 | `PI_AGY_SKIP_PERMISSIONS` | `0` | `1` = auto-approve every tool call (`--dangerously-skip-permissions`). Only in trusted workspaces. |
 | `PI_AGY_MODE` | agy default | Execution mode: `default` / `accept-edits` / `auto` / `plan`. |
@@ -164,6 +164,7 @@ Every setting is optional.
 | `/agy-account use <id>` | Select the active account when no account manager is present |
 | `/agy-account stop <id>` | Stop a managed egress instance now (profiles are kept) |
 | `/agy-account test <id>` · `doctor` · `engine install` | Check the exit, check prerequisites, fetch an engine |
+| `/agy-acp-refresh` | Re-read the model catalogue from agy (starts one agy process) |
 
 Modes are remembered per working directory and survive restarts.
 

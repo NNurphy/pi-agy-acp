@@ -122,6 +122,50 @@ while that account is active (`managed`). Details: [ACCOUNTS.md](ACCOUNTS.md).
 
 ---
 
+## Choosing the agy binary
+
+`PI_AGY_COMMAND` selects which `agy` to run. It is read in this order:
+
+1. what Pi passes for this provider (a per-provider environment, if a front end sets one),
+2. the process environment — an exported `PI_AGY_COMMAND` always holds,
+3. the usual install location for the platform,
+4. `agy` on `PATH`.
+
+One resolver answers for every call, so a session and a catalogue refresh never disagree. An explicit
+setting is used as given: if it points at something that is not there, the start fails with the
+install hint rather than silently falling back — that is deliberate, so a typo cannot look like
+"agy is fine".
+
+## Working with it from Pi / pi-shell
+
+**Normally** nothing to do. `/agy-acp-status` prints three things worth knowing:
+
+```
+agy binary: C:\Users\me\AppData\Local\agy\bin\agy.exe (found at the usual install location)
+agy processes today: 3 (session=3)
+models: 8 (from cache)
+```
+
+**When a turn fails**, read that line first:
+
+| Line says | Meaning | What to do |
+|---|---|---|
+| `(PI_AGY_COMMAND from the environment)` and the path is wrong | an exported variable is overriding discovery | unset or correct `PI_AGY_COMMAND`, then `/agy-acp-status` again |
+| `(falling back to `agy` on PATH)` | nothing was found at the usual location | install agy, or set `PI_AGY_COMMAND` to an absolute path |
+| `agy processes today` is far above the session count | something is starting agy repeatedly | check the reason split; `bootstrap`/`manual` should be rare |
+| `models: 0` | the catalogue was never learned | run one session, or `/agy-acp-refresh` once |
+
+**When testing** — never point a test at the real account or the real state:
+
+```bash
+export PI_AGY_STATE_DIR=/tmp/agy-test-state        # isolated catalogue + ledger
+export PI_AGY_COMMAND=/abs/path/to/test-binary     # a stand-in, not the real agy
+```
+
+Acceptance is the ledger, not a green test suite: after N sessions the ledger must read
+`session=N`, and a model list or a status check must add nothing. If a check adds a start, the change
+is wrong no matter how the tests look.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

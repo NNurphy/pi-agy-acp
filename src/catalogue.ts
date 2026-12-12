@@ -44,11 +44,36 @@ function today(): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
+/** Where older builds kept the same list. Read once so an upgrade costs no extra agy start. */
+function legacyPath(): string {
+  return join(stateDir(), "pi-agy-acp-models.json");
+}
+
+function readLegacyRows(): CatalogueRow[] {
+  try {
+    const file = legacyPath();
+    if (!existsSync(file)) return [];
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as CatalogueRow[];
+    return Array.isArray(parsed) ? parsed.filter((row) => row && typeof row.id === "string" && row.id) : [];
+  } catch {
+    return [];
+  }
+}
+
 function load(): State {
   try {
     const file = statePath();
-    if (!existsSync(file)) return { ...EMPTY, failures: { ...EMPTY.failures }, ledger: { ...EMPTY.ledger } };
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
+    if (!existsSync(file)) {
+      const legacy = readLegacyRows();
+      if (legacy.length) return { ...EMPTY, rows: legacy, updatedAt: 0, failures: { ...EMPTY.failures }, ledger: { ...EMPTY.ledger } };
+      return { ...EMPTY, failures: { ...EMPTY.failures }, ledger: { ...EMPTY.ledger } };
+    }
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State> | CatalogueRow[];
+    // Older builds wrote a bare array of rows; keep it so upgrading costs no extra agy start.
+    if (Array.isArray(parsed)) {
+      const rows = parsed.filter((row) => row && typeof row.id === "string" && row.id);
+      return { ...EMPTY, rows, updatedAt: 0, failures: { ...EMPTY.failures }, ledger: { ...EMPTY.ledger } };
+    }
     return {
       rows: Array.isArray(parsed.rows) ? parsed.rows.filter((row) => row && typeof row.id === "string" && row.id) : [],
       updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
@@ -81,7 +106,9 @@ function save(state: State): void {
 /** The known catalogue. Never starts agy. */
 export function readCatalogue(): { rows: CatalogueRow[]; updatedAt: number; source?: CatalogueSource } {
   const state = load();
-  return { rows: state.rows, updatedAt: state.updatedAt, source: state.source };
+  if (state.rows.length) return { rows: state.rows, updatedAt: state.updatedAt, source: state.source };
+  const legacy = readLegacyRows();
+  return { rows: legacy, updatedAt: 0, source: legacy.length ? "cli" : undefined };
 }
 
 /**

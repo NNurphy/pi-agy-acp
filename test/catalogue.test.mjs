@@ -55,3 +55,32 @@ test("the window reopens once the wait has passed", () => {
   const later = Date.now() + 1_800_000;
   assert.equal(catalogue.refreshAllowed(later).allowed, true);
 });
+
+test("a catalogue written by an older build is still usable (no extra start on upgrade)", async () => {
+  const legacyDir = mkdtempSync(join(tmpdir(), "agy-legacy-"));
+  process.env.PI_AGY_STATE_DIR = legacyDir;
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(
+    join(legacyDir, "pi-agy-acp-catalogue.json"),
+    JSON.stringify([{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" }]),
+    "utf8",
+  );
+  const fresh = await import(`../src/catalogue.ts?legacy=${Date.now()}`);
+  const { rows } = fresh.readCatalogue();
+  assert.equal(rows.length, 1);
+  assert.equal(fresh.spawnLedger().spawned, 0);
+});
+
+test("the previous build's model file is read once, so upgrading starts nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-legacy2-"));
+  process.env.PI_AGY_STATE_DIR = dir;
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(
+    join(dir, "pi-agy-acp-models.json"),
+    JSON.stringify([{ id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)" }]),
+    "utf8",
+  );
+  const fresh = await import(`../src/catalogue.ts?legacy2=${Date.now()}`);
+  assert.equal(fresh.readCatalogue().rows.length, 1);
+  assert.equal(fresh.spawnLedger().spawned, 0);
+});
