@@ -12,7 +12,7 @@ import { describeAgyBinary, resolveAgyBinary } from "./agy-binary.ts";
 import { skipPermissions } from "./config.ts";
 import { getMode, MODES, setMode } from "./mode.ts";
 import { accountsFile, currentAccountEmail, loadAccounts, normalizeEmail, resolveActiveAccount, saveAccounts, setManualAccount, validateProfile, type AccountProfile } from "./accounts.ts";
-import { egressStatus, proxyForAccount, resolveEngineBinary, startIdleSweep, stopEgress, stopAllEgress } from "./egress.ts";
+import { egressStatus, proxyForAccount, resolveEngineBinary, stopEgress, stopAllEgress } from "./egress.ts";
 
 registerSessionResourceCleanup((sessionId) => forget(sessionId));
 
@@ -115,22 +115,37 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
     return reject ? { outcome: "selected", optionId: reject.optionId } : { outcome: "cancelled" };
   };
 
-  let stopSweep: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
     uiContext = ctx;
     setPermissionUi({ ask });
-    stopSweep ??= startIdleSweep(10);
   });
   pi.on("agent_start", (_event, ctx) => {
     uiContext = ctx;
   });
+  // A session ending is NOT this plugin ending. The engine process may still be alive and another
+  // session may start in the same column; stopping the egress here used to cut the exit out from
+  // under a running task (measured 10:52: a new session killed the exit mid-work).
   pi.on("session_shutdown", () => {
     forget();
-    stopSweep?.();
-    stopSweep = undefined;
-    stopAllEgress();
     setPermissionUi(undefined);
   });
+
+  // Tie the egress lifetime to the process, not to one session. Best effort only: a SIGKILL cannot
+  // be handled, in which case the engine is adopted by the next start.
+  const stopOnExit = () => {
+    try {
+      stopAllEgress();
+    } catch {
+      // nothing useful to do while exiting
+    }
+  };
+  process.once("exit", stopOnExit);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.once(signal, () => {
+      stopOnExit();
+      process.exit(0);
+    });
+  }
 
 
   /**
