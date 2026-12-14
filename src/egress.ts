@@ -26,6 +26,41 @@ interface Instance {
 
 const instances = new Map<string, Instance>();
 
+/** Where the pid of the instance we started is kept, so a reload can still recognise it. */
+function instanceFile(accountId: string): string {
+  return join(stateDirPath(), "egress", accountId, "instance.json");
+}
+
+function rememberInstance(accountId: string, pid: number | undefined, port: number): void {
+  try {
+    mkdirSync(join(stateDirPath(), "egress", accountId), { recursive: true });
+    writeFileSync(instanceFile(accountId), `${JSON.stringify({ pid, port, at: Date.now() })}\n`, "utf8");
+  } catch {
+    // best effort
+  }
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The pid we started earlier for this account, if it is still alive and on the same port. */
+function previousInstance(accountId: string, port: number): number | undefined {
+  try {
+    const raw = readFileSync(instanceFile(accountId), "utf8");
+    const parsed = JSON.parse(raw) as { pid?: number; port?: number };
+    if (parsed.port !== port || typeof parsed.pid !== "number") return undefined;
+    return pidAlive(parsed.pid) ? parsed.pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function proxyUrl(port: number): string {
   return `http://127.0.0.1:${port}`;
 }
@@ -328,13 +363,30 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
     }
   }
   if ((await probeThroughProxy(port, 6000, account!.id)).ok) {
-    // A healthy instance we did not start: reuse, never stop it.
-    logEgress(`adopting running instance port=${port} (not started by this engine)`, { accountId: account!.id });
-    instances.set(account!.id, { accountId: account!.id, port, owned: false, lastUsed: Date.now() });
+    // Healthy and running: reuse it. If we started it before a reload, it is ours to stop later.
+    const previous = previousInstance(account!.id, port);
+    instances.set(account!.id, { accountId: account!.id, port, owned: Boolean(previous), lastUsed: Date.now() });
+    logEgress(`reusing running instance port=${port} owned=${Boolean(previous)}`, { accountId: account!.id });
     return { proxy: proxyUrl(port), started: false };
   }
   if (await portOpen(port)) {
-    return { started: false, error: `端口 ${port} 已被占用但不是可用的代理（CONNECT 失败）` };
+    // Occupied but not usable. If it is the instance we started ourselves (e.g. left over after a
+    // reload), take it down and start a fresh one instead of giving up.
+    const previous = previousInstance(account!.id, port);
+    if (previous) {
+      logEgress(`unhealthy instance is ours (pid=${previous}) → killing and restarting`, { accountId: account!.id });
+      try {
+        process.kill(previous, "SIGKILL");
+      } catch {
+        // already gone
+      }
+      for (let i = 0; i < 20 && (await portOpen(port)); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    if (await portOpen(port)) {
+      return { started: false, error: `端口 ${port} 被另一个进程占用且不可用（不是本插件启动的），请先释放该端口` };
+    }
   }
 
   // Build the command: an explicit one wins, otherwise engine binary + generated config.
@@ -409,6 +461,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
       // Give the engine a moment to finish warming rule-sets/DNS before agy starts using it.
       await new Promise((r) => setTimeout(r, 3000));
       instances.set(account!.id, { accountId: account!.id, port, child, owned: true, lastUsed: Date.now() });
+      rememberInstance(account!.id, child.pid, port);
       return { proxy: proxyUrl(port), started: true };
     }
     await new Promise((r) => setTimeout(r, 300));
@@ -428,6 +481,11 @@ export function stopEgress(accountId: string): boolean {
   const inst = instances.get(accountId);
   if (!inst) return false;
   instances.delete(accountId);
+  try {
+    writeFileSync(instanceFile(accountId), "{}\n", "utf8");
+  } catch {
+    // best effort
+  }
   if (!inst.owned || !inst.child) return false;
   try {
     inst.child.kill();
