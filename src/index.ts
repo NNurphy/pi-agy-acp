@@ -8,7 +8,6 @@ import { AGY_MODELS, API_ID, BASE_URL, buildModels, PROVIDER_ID } from "./model-
 import { forget, liveSessions, setPermissionUi } from "./session.ts";
 import { describeTool, streamAgyAcp } from "./stream.ts";
 import type { PermissionOutcome, PermissionRequest } from "./acp-client.ts";
-import { isBusy } from "./activity.ts";
 import { describeAgyBinary, resolveAgyBinary } from "./agy-binary.ts";
 import { skipPermissions } from "./config.ts";
 import { getMode, MODES, setMode } from "./mode.ts";
@@ -126,12 +125,14 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
   // A session ending is NOT this plugin ending. The engine process may still be alive and another
   // session may start in the same column; stopping the egress here used to cut the exit out from
   // under a running task (measured 10:52: a new session killed the exit mid-work).
-  // Leaving a session may stop the exit — that is what a user expects when they move on — but never
-  // while a turn is still streaming: that used to cut the proxy out from under a running task.
-  pi.on("session_shutdown", () => {
+  // Only a session that is really closed may stop the exit. Switching to another session ("new",
+  // "resume", "fork") or reloading extensions is not closing: the process stays, the user may come
+  // straight back. Guessing from "is anything streaming right now" was wrong — reading a long answer
+  // looks exactly like being idle.
+  pi.on("session_shutdown", (event) => {
     forget();
     setPermissionUi(undefined);
-    if (!isBusy()) stopAllEgress();
+    if (event?.reason === "quit") stopAllEgress();
   });
 
   // Tie the egress lifetime to the process, not to one session. Best effort only: a SIGKILL cannot
