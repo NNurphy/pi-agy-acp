@@ -405,7 +405,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     if (spawnError) break;
-    if ((await portOpen(port)) && (await proxyHealthy(port, 4000, accountId))) {
+    if ((await portOpen(port)) && (await proxyHealthy(port, 4000, account!.id))) {
       // Give the engine a moment to finish warming rule-sets/DNS before agy starts using it.
       await new Promise((r) => setTimeout(r, 3000));
       instances.set(account!.id, { accountId: account!.id, port, child, owned: true, lastUsed: Date.now() });
