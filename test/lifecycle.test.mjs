@@ -21,9 +21,11 @@ function block(marker) {
   throw new Error(`unterminated block: ${marker}`);
 }
 
-test("a session ending must not stop the egress", () => {
+test("a session ending may stop the exit, but never while a turn is running", () => {
   const handler = block('pi.on("session_shutdown"');
-  assert.ok(!/stopAllEgress|stopEgress/u.test(handler), `session_shutdown still stops the exit:\n${handler}`);
+  if (/stopAllEgress|stopEgress/u.test(handler)) {
+    assert.match(handler, /if \(!isBusy\(\)\)/u, `stops the exit without checking for a running turn:\n${handler}`);
+  }
 });
 
 test("the egress is stopped when the process exits instead", () => {

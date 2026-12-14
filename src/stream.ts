@@ -16,6 +16,7 @@ import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { clearCooldown, startCooldown } from "./catalogue.ts";
+import { beginTurn, endTurn } from "./activity.ts";
 import { logEgress } from "./egress-log.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
 import { BAILOUT_SENTENCE, classifyAgyLog, classifyBailoutText, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
@@ -214,6 +215,7 @@ export function streamAgyAcp(
   const agyLogTail: string[] = [];
   let lastFailure: AgyFailure | undefined;
 
+  beginTurn();
   void (async () => {
     try {
       const env = { ...(options?.env ?? {}) } as Record<string, string | undefined>;
@@ -590,7 +592,7 @@ export function streamAgyAcp(
       stream.push({ type: "error", reason: output.stopReason, error: output });
       stream.end();
     }
-  })();
+  })().finally(() => endTurn());
 
   return stream;
 }
