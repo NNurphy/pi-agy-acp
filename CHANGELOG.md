@@ -4,6 +4,52 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.7] - 2026-12-14
+
+### Added
+
+- **The egress path is logged, so a network failure can be explained afterwards.**
+  `state/egress/<account>/pi-agy-egress.log` records every health probe, spawn, stop, exit and the
+  proxy used for each turn; the engine's own log (`mihomo.log`) is kept next to its config. Every
+  line carries the engine pid (`spawned pid=…`, `stop requested pid=…`, `engine exited pid=…`), so a
+  process that disappears can always be traced instead of guessed at.
+- **The health probe completes TLS and requires `204`.** A `CONNECT` that returns `200` proves nothing:
+  with the link cut it still returns `200` while real requests fail, so a dead exit looked healthy and
+  agy then failed its token refresh with `EOF` → `Authentication required`. Do not regress this back
+  to a CONNECT-only check.
+- `scripts/diagnose.mjs` — a one-shot, read-only look at profiles, start ledger, ports, processes and
+  the tails of both logs (`node scripts/diagnose.mjs --tail 200`). It prints ids, never emails or
+  tokens, so its output is safe to paste.
+
+### Changed
+
+- **The exit lives as long as the process, not as long as one session.** It is now started, reused or
+  restarted when a turn begins, and stopped only when the session is really closed (`reason: quit`),
+  when the engine process exits, or when the account changes. Switching, resuming or forking a
+  session, and reloading extensions, leave it running — reading a long answer is not idling, and
+  stopping the exit then cut it out from under a running task.
+- **The exit is booked the moment it spawns**, not after it becomes healthy: `instance.json` gets
+  `{pid, port, ready:false}` right away and is flipped to `ready:true` after the 204. An engine that
+  never became healthy therefore still has a pid on disk — before this, such a process was owned by
+  nobody and could not be traced afterwards.
+- A `ready:false` record younger than 25 s is treated as *warming*: another column that wants the same
+  account waits up to 10 s for it instead of killing it. Older than that, it is ours and broken and
+  gets replaced.
+
+### Fixed
+
+- **Every cold start of the exit failed** on `undefined accountId`.
+- **A stale exit we started ourselves is taken down and replaced** instead of reporting "port busy —
+  not started by this plugin". A port held by someone else's process is still refused rather than
+  killed.
+
+### How to use
+
+Nothing to configure. The new logs appear under `~/.pi/agent/state/egress/<account>/`, and
+`/agy-acp-status` shows the same picture live. When agy stops responding, run
+`node scripts/diagnose.mjs` first: `token refresh failed … EOF` means the network, `Please sign in`
+means the account.
+
 ## [0.3.6] - 2026-12-12
 
 ### Changed
