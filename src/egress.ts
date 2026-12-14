@@ -6,6 +6,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { connect } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 import { request as httpRequest } from "node:http";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -56,6 +57,58 @@ function proxyHealthy(port: number, timeoutMs = 4000, accountId?: string): Promi
     });
     req.on("error", () => done(false));
     req.end();
+  });
+}
+
+/**
+ * A real end-to-end probe through the proxy.
+ *
+ * CONNECT returning 200 only means the proxy accepted the request; a proxy whose upstream is gone
+ * still answers 200 and then fails every byte. Measured: with the link cut, CONNECT was 200 while a
+ * real request got 000/502 — so the health check must make an actual request.
+ */
+export function probeThroughProxy(port: number, timeoutMs = 6000, accountId?: string): Promise<{ ok: boolean; detail: string }> {
+  const started = Date.now();
+  const target = "www.gstatic.com";
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean, detail: string) => {
+      if (settled) return;
+      settled = true;
+      const line = `probe ${ok ? "ok" : "FAIL"} port=${port} ${detail} took=${Date.now() - started}ms`;
+      logEgress(line, { accountId });
+      resolve({ ok, detail });
+    };
+
+    const connectReq = httpRequest({ host: "127.0.0.1", port, method: "CONNECT", path: `${target}:443`, timeout: timeoutMs });
+    connectReq.on("connect", (res) => {
+      if (res.statusCode !== 200) {
+        res.socket?.destroy();
+        return finish(false, `connect=${res.statusCode}`);
+      }
+      const socket = res.socket!;
+      const tlsSocket = tlsConnect({ socket, servername: target }, () => {
+        tlsSocket.write(`GET /generate_204 HTTP/1.1\r\nHost: ${target}\r\nConnection: close\r\n\r\n`);
+      });
+      let head = "";
+      tlsSocket.on("data", (chunk) => {
+        head += chunk.toString("latin1").slice(0, 200);
+        const status = /^HTTP\/1\.[01] (\d{3})/u.exec(head)?.[1];
+        if (status) {
+          tlsSocket.destroy();
+          finish(status === "204", `connect=200 tls=ok http=${status}`);
+        }
+      });
+      tlsSocket.on("error", (error) => finish(false, `connect=200 tls=error ${(error as Error).message}`));
+      tlsSocket.on("timeout", () => finish(false, "connect=200 tls=timeout"));
+      tlsSocket.setTimeout(timeoutMs);
+    });
+    connectReq.on("timeout", () => {
+      connectReq.destroy();
+      finish(false, "connect=timeout");
+    });
+    connectReq.on("error", (error) => finish(false, `connect=error ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`));
+    connectReq.end();
   });
 }
 
@@ -264,7 +317,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
   // managed
   const existing = instances.get(account!.id);
   if (existing) {
-    if (await proxyHealthy(port, 4000, account!.id)) {
+    if ((await probeThroughProxy(port, 6000, account!.id)).ok) {
       existing.lastUsed = Date.now();
       return { proxy: proxyUrl(port), started: false };
     }
@@ -274,7 +327,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
       stopEgress(account!.id);
     }
   }
-  if (await proxyHealthy(port, 4000, account!.id)) {
+  if ((await probeThroughProxy(port, 6000, account!.id)).ok) {
     // A healthy instance we did not start: reuse, never stop it.
     logEgress(`adopting running instance port=${port} (not started by this engine)`, { accountId: account!.id });
     instances.set(account!.id, { accountId: account!.id, port, owned: false, lastUsed: Date.now() });
