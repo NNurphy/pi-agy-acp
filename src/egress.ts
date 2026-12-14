@@ -22,6 +22,8 @@ interface Instance {
   /** true when the plugin started it (external ports are never stopped) */
   owned: boolean;
   lastUsed: number;
+  /** when this instance was booked (spawn moment or adoption); used to tell "warming" from "broken" */
+  startedAt: number;
 }
 
 const instances = new Map<string, Instance>();
@@ -31,10 +33,48 @@ function instanceFile(accountId: string): string {
   return join(stateDirPath(), "egress", accountId, "instance.json");
 }
 
-function rememberInstance(accountId: string, pid: number | undefined, port: number): void {
+/** How long a just-spawned engine may take before another turn is allowed to call it dead. */
+const WARMUP_GRACE_MS = 25_000;
+/** How long a turn waits for somebody else's warming engine before giving up on it. */
+const WARMUP_WAIT_MS = 10_000;
+
+function rememberInstance(accountId: string, pid: number | undefined, port: number, ready = false): void {
   try {
     mkdirSync(join(stateDirPath(), "egress", accountId), { recursive: true });
-    writeFileSync(instanceFile(accountId), `${JSON.stringify({ pid, port, at: Date.now() })}\n`, "utf8");
+    writeFileSync(
+      instanceFile(accountId),
+      `${JSON.stringify({ pid, port, at: Date.now(), ready })}\n`,
+      "utf8",
+    );
+  } catch {
+    // best effort
+  }
+}
+
+/** The on-disk record of the instance for this port, if it points at a process that is still alive. */
+function recordedInstance(
+  accountId: string,
+  port: number,
+): { pid: number; at: number; ready: boolean } | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(instanceFile(accountId), "utf8")) as {
+      pid?: number;
+      port?: number;
+      at?: number;
+      ready?: boolean;
+    };
+    if (parsed.port !== port || typeof parsed.pid !== "number") return undefined;
+    if (!pidAlive(parsed.pid)) return undefined;
+    return { pid: parsed.pid, at: typeof parsed.at === "number" ? parsed.at : 0, ready: parsed.ready === true };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Drop the on-disk record of the instance we started (used when it is stopped or gives up). */
+function forgetInstance(accountId: string): void {
+  try {
+    writeFileSync(instanceFile(accountId), "{}\n", "utf8");
   } catch {
     // best effort
   }
@@ -49,16 +89,9 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/** The pid we started earlier for this account, if it is still alive and on the same port. */
-function previousInstance(accountId: string, port: number): number | undefined {
-  try {
-    const raw = readFileSync(instanceFile(accountId), "utf8");
-    const parsed = JSON.parse(raw) as { pid?: number; port?: number };
-    if (parsed.port !== port || typeof parsed.pid !== "number") return undefined;
-    return pidAlive(parsed.pid) ? parsed.pid : undefined;
-  } catch {
-    return undefined;
-  }
+/** The record we wrote when we started an instance for this account (still alive, same port). */
+function previousInstance(accountId: string, port: number): { pid: number; at: number; ready: boolean } | undefined {
+  return recordedInstance(accountId, port);
 }
 
 export function proxyUrl(port: number): string {
@@ -356,30 +389,67 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
       existing.lastUsed = Date.now();
       return { proxy: proxyUrl(port), started: false };
     }
-    if (existing.owned) {
-      // Ours but broken (e.g. started with a stale config): restart it.
-      logEgress(`health FAIL port=${port} → restarting owned instance`, { accountId: account!.id });
+    if (existing.owned && Date.now() - existing.startedAt >= WARMUP_GRACE_MS) {
+      // Ours and broken for longer than a warm-up takes (e.g. started with a stale config): restart.
+      logEgress(`health FAIL port=${port} → restarting owned instance pid=${existing.child?.pid ?? "?"}`, {
+        accountId: account!.id,
+      });
       stopEgress(account!.id);
+    } else if (existing.owned) {
+      // Ours and still warming (another turn may be right behind this one): wait, never kill it.
+      logEgress(`health FAIL port=${port} → own instance pid=${existing.child?.pid ?? "?"} still warming`, {
+        accountId: account!.id,
+      });
     }
   }
   if ((await probeThroughProxy(port, 6000, account!.id)).ok) {
     // Healthy and running: reuse it. If we started it before a reload, it is ours to stop later.
     const previous = previousInstance(account!.id, port);
-    instances.set(account!.id, { accountId: account!.id, port, owned: Boolean(previous), lastUsed: Date.now() });
-    logEgress(`reusing running instance port=${port} owned=${Boolean(previous)}`, { accountId: account!.id });
+    instances.set(account!.id, {
+      accountId: account!.id,
+      port,
+      owned: Boolean(previous),
+      lastUsed: Date.now(),
+      startedAt: Date.now(),
+    });
+    logEgress(`reusing running instance pid=${previous?.pid ?? "?"} port=${port} owned=${Boolean(previous)}`, {
+      accountId: account!.id,
+    });
     return { proxy: proxyUrl(port), started: false };
   }
   if (await portOpen(port)) {
-    // Occupied but not usable. If it is the instance we started ourselves (e.g. left over after a
-    // reload), take it down and start a fresh one instead of giving up.
-    const previous = previousInstance(account!.id, port);
-    if (previous) {
-      logEgress(`unhealthy instance is ours (pid=${previous}) → killing and restarting`, { accountId: account!.id });
+    // Occupied but not usable. Two very different cases look identical from the outside:
+    //   - an engine still warming up (ours, or another column's): wait for it, never kill it;
+    //   - an engine we started that is genuinely broken (e.g. stale config): take it down and retry.
+    const record = previousInstance(account!.id, port);
+    if (record && !record.ready && Date.now() - record.at < WARMUP_GRACE_MS) {
+      logEgress(`port=${port} is warming up (pid=${record.pid}, ${Date.now() - record.at}ms) → waiting`, {
+        accountId: account!.id,
+      });
+      const warmDeadline = Date.now() + WARMUP_WAIT_MS;
+      while (Date.now() < warmDeadline) {
+        if ((await probeThroughProxy(port, 4000, account!.id)).ok) {
+          instances.set(account!.id, {
+            accountId: account!.id,
+            port,
+            owned: true,
+            lastUsed: Date.now(),
+            startedAt: record.at,
+          });
+          logEgress(`warming instance pid=${record.pid} port=${port} is healthy → adopting`, { accountId: account!.id });
+          return { proxy: proxyUrl(port), started: false };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    }
+    if (record) {
+      logEgress(`unhealthy instance is ours (pid=${record.pid}) → killing and restarting`, { accountId: account!.id });
       try {
-        process.kill(previous, "SIGKILL");
+        process.kill(record.pid, "SIGKILL");
       } catch {
         // already gone
       }
+      forgetInstance(account!.id);
       for (let i = 0; i < 20 && (await portOpen(port)); i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
@@ -442,14 +512,31 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
       // the child owns the handle now
     }
   }
+  // Book it the moment the process exists — not after the health check. Between spawn and
+  // "healthy" the engine is real but unowned: if the host goes away inside that window nothing can
+  // stop it and nothing knows its pid (measured 2026-12-14 13:52: `spawn` logged, never `health ok`,
+  // never `engine exited`, so nobody could say afterwards what happened to that process).
+  instances.set(account!.id, {
+    accountId: account!.id,
+    port,
+    child,
+    owned: true,
+    lastUsed: Date.now(),
+    startedAt: Date.now(),
+  });
+  rememberInstance(account!.id, child.pid, port);
+  logEgress(`spawned pid=${child.pid ?? "?"} port=${port}`, { accountId: account!.id });
   child.on("error", (error) => {
     spawnError = error as Error;
-    logEgress(`spawn error port=${port}: ${(error as Error).message}`, { accountId: account!.id });
+    logEgress(`spawn error pid=${child.pid ?? "?"} port=${port}: ${(error as Error).message}`, { accountId: account!.id });
   });
   child.on("exit", (code) => {
-    logEgress(`engine exited port=${port} code=${code ?? "signal"}`, { accountId: account!.id });
+    logEgress(`engine exited pid=${child.pid ?? "?"} port=${port} code=${code ?? "signal"}`, { accountId: account!.id });
     const inst = instances.get(account!.id);
-    if (inst?.child === child) instances.delete(account!.id);
+    if (inst?.child === child) {
+      instances.delete(account!.id);
+      forgetInstance(account!.id);
+    }
   });
 
   // Wait until the port is not only open but actually able to proxy: agy must not start
@@ -460,8 +547,8 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
     if ((await portOpen(port)) && (await proxyHealthy(port, 4000, account!.id))) {
       // Give the engine a moment to finish warming rule-sets/DNS before agy starts using it.
       await new Promise((r) => setTimeout(r, 3000));
-      instances.set(account!.id, { accountId: account!.id, port, child, owned: true, lastUsed: Date.now() });
-      rememberInstance(account!.id, child.pid, port);
+      instances.set(account!.id, { accountId: account!.id, port, child, owned: true, lastUsed: Date.now(), startedAt: Date.now() });
+      rememberInstance(account!.id, child.pid, port, true);
       return { proxy: proxyUrl(port), started: true };
     }
     await new Promise((r) => setTimeout(r, 300));
@@ -472,20 +559,25 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
     /* ignore */
   }
   const reason = spawnError ? `启动失败：${spawnError.message}` : `端口 ${port} 在 10 秒内没有就绪`;
+  // The engine never became usable: un-book it, otherwise a later stop would chase a dead pid and a
+  // later start would read a stale instance file.
+  if (instances.get(account!.id)?.child === child) {
+    instances.delete(account!.id);
+    forgetInstance(account!.id);
+  }
+  logEgress(`spawn gave up pid=${child.pid ?? "?"} port=${port}: ${reason}`, { accountId: account!.id });
   return { started: false, error: `代理内核${reason}（命令：${command.join(" ")}）` };
 }
 
 /** Stop the managed instance belonging to an account (no-op for external ports). */
 export function stopEgress(accountId: string): boolean {
-  logEgress(`stop requested port=${instances.get(accountId)?.port ?? "?"}`, { accountId });
   const inst = instances.get(accountId);
+  logEgress(`stop requested pid=${inst?.child?.pid ?? "?"} port=${inst?.port ?? "?"} owned=${Boolean(inst?.owned)}`, {
+    accountId,
+  });
   if (!inst) return false;
   instances.delete(accountId);
-  try {
-    writeFileSync(instanceFile(accountId), "{}\n", "utf8");
-  } catch {
-    // best effort
-  }
+  forgetInstance(accountId);
   if (!inst.owned || !inst.child) return false;
   try {
     inst.child.kill();
