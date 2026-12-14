@@ -16,6 +16,7 @@ import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { clearCooldown, startCooldown } from "./catalogue.ts";
+import { logEgress } from "./egress-log.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
 import { BAILOUT_SENTENCE, classifyAgyLog, classifyBailoutText, describeAgyFailure, type AgyFailure } from "./upstream-errors.ts";
 import { classifyReplyEnd } from "./bailout.ts";
@@ -242,6 +243,10 @@ export function streamAgyAcp(
         env.HTTPS_PROXY = egress.proxy;
         env.HTTP_PROXY = egress.proxy;
       }
+      logEgress(
+        `turn start account=${active.account?.id ?? "none"} proxy=${egress.proxy ?? "ambient"} started=${egress.started}`,
+        { accountId: active.account?.id },
+      );
 
       let session = getSession(key);
       let replay = false;
@@ -502,6 +507,7 @@ export function streamAgyAcp(
       closeText();
 
       clearCooldown(); // 这一轮正常结束，说明账号可用
+      logEgress(`turn ok account=${active.account?.id ?? "none"} model=${model.id}`, { accountId: active.account?.id });
       const usage = result.usage ?? {};
       output.usage.input = usage.inputTokens ?? 0;
       output.usage.output = usage.outputTokens ?? 0;

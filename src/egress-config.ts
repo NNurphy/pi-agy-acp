@@ -112,7 +112,7 @@ function generatedYaml(port: number, egress: EgressConfig): string {
     `mixed-port: ${port}`,
     "allow-lan: false",
     "mode: rule",
-    "log-level: warning",
+    "log-level: info",
     "ipv6: false",
     ...provider,
     ...groupBlock(egress),

@@ -7,10 +7,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { connect } from "node:net";
 import { request as httpRequest } from "node:http";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stateDirPath } from "./accounts.ts";
+import { describeHealthProbe, logEgress } from "./egress-log.ts";
 import { loadAccounts, type AccountProfile } from "./accounts.ts";
 
 interface Instance {
@@ -29,24 +30,31 @@ export function proxyUrl(port: number): string {
 }
 
 /** A TCP listener is not proof of a working proxy: do a real CONNECT. */
-function proxyHealthy(port: number, timeoutMs = 4000): Promise<boolean> {
+const HEALTH_TARGET = "www.gstatic.com:443";
+
+function proxyHealthy(port: number, timeoutMs = 4000, accountId?: string): Promise<boolean> {
+  const started = Date.now();
   return new Promise((resolve) => {
     const req = httpRequest({
       host: "127.0.0.1",
       port,
       method: "CONNECT",
-      path: "www.gstatic.com:443",
+      path: HEALTH_TARGET,
       timeout: timeoutMs,
     });
+    const done = (ok: boolean) => {
+      logEgress(describeHealthProbe({ accountId, port, ok, ms: Date.now() - started, target: HEALTH_TARGET }), { accountId });
+      resolve(ok);
+    };
     req.on("connect", (res) => {
       res.socket?.destroy();
-      resolve(res.statusCode === 200);
+      done(res.statusCode === 200);
     });
     req.on("timeout", () => {
       req.destroy();
-      resolve(false);
+      done(false);
     });
-    req.on("error", () => resolve(false));
+    req.on("error", () => done(false));
     req.end();
   });
 }
@@ -246,7 +254,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
   const port = proxy.port;
 
   if (proxy.mode === "external") {
-    const healthy = await proxyHealthy(port);
+    const healthy = await proxyHealthy(port, 4000, account?.id);
     if (!healthy && proxy.onFailure !== "ambient") {
       return { started: false, error: `代理端口 ${port} 不可用（未监听或 CONNECT 失败；external 模式不会启动进程）` };
     }
@@ -256,17 +264,19 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
   // managed
   const existing = instances.get(account!.id);
   if (existing) {
-    if (await proxyHealthy(port)) {
+    if (await proxyHealthy(port, 4000, account!.id)) {
       existing.lastUsed = Date.now();
       return { proxy: proxyUrl(port), started: false };
     }
     if (existing.owned) {
       // Ours but broken (e.g. started with a stale config): restart it.
+      logEgress(`health FAIL port=${port} → restarting owned instance`, { accountId: account!.id });
       stopEgress(account!.id);
     }
   }
-  if (await proxyHealthy(port)) {
+  if (await proxyHealthy(port, 4000, account!.id)) {
     // A healthy instance we did not start: reuse, never stop it.
+    logEgress(`adopting running instance port=${port} (not started by this engine)`, { accountId: account!.id });
     instances.set(account!.id, { accountId: account!.id, port, owned: false, lastUsed: Date.now() });
     return { proxy: proxyUrl(port), started: false };
   }
@@ -295,11 +305,44 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
 
   const [bin, ...args] = command;
   let spawnError: Error | undefined;
-  const child = spawn(resolved || bin, args, { stdio: "ignore", windowsHide: true, detached: false });
+  // The engine's own output goes to a file next to its config: without it, "why did every request
+  // fail" has no answer afterwards.
+  const engineLog = join(stateDirPath(), "egress", account!.id, "mihomo.log");
+  let engineFd: number | undefined;
+  try {
+    mkdirSync(join(stateDirPath(), "egress", account!.id), { recursive: true });
+    // Keep the previous run for comparison, and stop the file growing without bound.
+    try {
+      if (existsSync(engineLog) && statSync(engineLog).size > 2 * 1024 * 1024) {
+        writeFileSync(`${engineLog}.1`, readFileSync(engineLog).subarray(-256 * 1024));
+        writeFileSync(engineLog, "");
+      }
+    } catch {
+      // rotation is best effort
+    }
+    engineFd = openSync(engineLog, "a");
+  } catch {
+    engineFd = undefined;
+  }
+  logEgress(`spawn ${resolved || bin} ${args.join(" ")} port=${port}`, { accountId: account!.id });
+  const child = spawn(resolved || bin, args, {
+    stdio: ["ignore", engineFd ?? "ignore", engineFd ?? "ignore"],
+    windowsHide: true,
+    detached: false,
+  });
+  if (engineFd !== undefined) {
+    try {
+      closeSync(engineFd);
+    } catch {
+      // the child owns the handle now
+    }
+  }
   child.on("error", (error) => {
     spawnError = error as Error;
+    logEgress(`spawn error port=${port}: ${(error as Error).message}`, { accountId: account!.id });
   });
-  child.on("exit", () => {
+  child.on("exit", (code) => {
+    logEgress(`engine exited port=${port} code=${code ?? "signal"}`, { accountId: account!.id });
     const inst = instances.get(account!.id);
     if (inst?.child === child) instances.delete(account!.id);
   });
@@ -309,7 +352,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     if (spawnError) break;
-    if ((await portOpen(port)) && (await proxyHealthy(port))) {
+    if ((await portOpen(port)) && (await proxyHealthy(port, 4000, accountId))) {
       // Give the engine a moment to finish warming rule-sets/DNS before agy starts using it.
       await new Promise((r) => setTimeout(r, 3000));
       instances.set(account!.id, { accountId: account!.id, port, child, owned: true, lastUsed: Date.now() });
@@ -328,6 +371,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
 
 /** Stop the managed instance belonging to an account (no-op for external ports). */
 export function stopEgress(accountId: string): boolean {
+  logEgress(`stop requested port=${instances.get(accountId)?.port ?? "?"}`, { accountId });
   const inst = instances.get(accountId);
   if (!inst) return false;
   instances.delete(accountId);

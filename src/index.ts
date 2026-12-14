@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { createProvider, registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { lastModelsStderr, readModelsCache, refreshModels } from "./models.ts";
 import { gateState, refreshAllowed, spawnLedger } from "./catalogue.ts";
+import { egressLogPath, tailEgress } from "./egress-log.ts";
 import { decideSignIn } from "./sign-in.ts";
 import { AGY_MODELS, API_ID, BASE_URL, buildModels, PROVIDER_ID } from "./model-catalog.ts";
 import { forget, liveSessions, setPermissionUi } from "./session.ts";
@@ -448,6 +449,7 @@ agy 接口: ${probe}`,
     handler: async (_args, ctx) => {
       const rows = readModelsCache();
       const ledger = spawnLedger();
+      const activeId = resolveActiveAccount().account?.id;
       const gate = gateState();
       const gateNote =
         gate.cooldownMs > 0
@@ -462,6 +464,8 @@ agy 接口: ${probe}`,
         `agy binary: ${describeAgyBinary(resolveAgyBinary(process.env, process.env))}`,
         `agy processes today: ${ledger.spawned} (${reasons})`,
         gateNote,
+        `egress log: ${egressLogPath(activeId)}`,
+        ...tailEgress(3, activeId).map((line) => `  ${line}`),
         sessions || "no live sessions",
       ];
       ctx.ui.notify(lines.join("\n"), rows.length ? "info" : "warning");
