@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { connect } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { request as httpRequest } from "node:http";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stateDirPath } from "./accounts.ts";
@@ -84,9 +84,61 @@ function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
   }
+}
+
+function leasesDir(accountId: string): string {
+  return join(stateDirPath(), "egress", accountId, "leases");
+}
+
+function leaseFile(accountId: string, pid = process.pid): string {
+  return join(leasesDir(accountId), `${pid}.json`);
+}
+
+function acquireLease(accountId: string, port: number): void {
+  try {
+    mkdirSync(leasesDir(accountId), { recursive: true });
+    writeFileSync(leaseFile(accountId), `${JSON.stringify({ pid: process.pid, port, at: Date.now() })}\n`, "utf8");
+  } catch {
+    // best effort
+  }
+}
+
+function releaseLease(accountId: string, pid = process.pid): void {
+  try {
+    unlinkSync(leaseFile(accountId, pid));
+  } catch {
+    // already removed
+  }
+}
+
+/** Other live Pi processes holding a lease on this account's egress; dead PIDs are pruned. */
+function activeOtherLeases(accountId: string): number[] {
+  const dir = leasesDir(accountId);
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const active: number[] = [];
+  for (const name of entries) {
+    if (!name.endsWith(".json")) continue;
+    const pid = Number(name.slice(0, -5));
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    if (!pidAlive(pid)) {
+      try {
+        unlinkSync(join(dir, name));
+      } catch {
+        // best effort
+      }
+      continue;
+    }
+    active.push(pid);
+  }
+  return active;
 }
 
 /** The record we wrote when we started an instance for this account (still alive, same port). */
@@ -387,6 +439,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
   if (existing) {
     if ((await probeThroughProxy(port, 6000, account!.id)).ok) {
       existing.lastUsed = Date.now();
+      acquireLease(account!.id, port);
       return { proxy: proxyUrl(port), started: false };
     }
     if (existing.owned && Date.now() - existing.startedAt >= WARMUP_GRACE_MS) {
@@ -394,7 +447,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
       logEgress(`health FAIL port=${port} → restarting owned instance pid=${existing.child?.pid ?? "?"}`, {
         accountId: account!.id,
       });
-      stopEgress(account!.id);
+      stopEgress(account!.id, { force: true });
     } else if (existing.owned) {
       // Ours and still warming (another turn may be right behind this one): wait, never kill it.
       logEgress(`health FAIL port=${port} → own instance pid=${existing.child?.pid ?? "?"} still warming`, {
@@ -412,6 +465,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
       lastUsed: Date.now(),
       startedAt: Date.now(),
     });
+    if (previous) acquireLease(account!.id, port);
     logEgress(`reusing running instance pid=${previous?.pid ?? "?"} port=${port} owned=${Boolean(previous)}`, {
       accountId: account!.id,
     });
@@ -436,6 +490,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
             lastUsed: Date.now(),
             startedAt: record.at,
           });
+          acquireLease(account!.id, port);
           logEgress(`warming instance pid=${record.pid} port=${port} is healthy → adopting`, { accountId: account!.id });
           return { proxy: proxyUrl(port), started: false };
         }
@@ -503,8 +558,9 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
   const child = spawn(resolved || bin, args, {
     stdio: ["ignore", engineFd ?? "ignore", engineFd ?? "ignore"],
     windowsHide: true,
-    detached: false,
+    detached: true,
   });
+  child.unref();
   if (engineFd !== undefined) {
     try {
       closeSync(engineFd);
@@ -525,6 +581,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
     startedAt: Date.now(),
   });
   rememberInstance(account!.id, child.pid, port);
+  acquireLease(account!.id, port);
   logEgress(`spawned pid=${child.pid ?? "?"} port=${port}`, { accountId: account!.id });
   child.on("error", (error) => {
     spawnError = error as Error;
@@ -536,6 +593,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
     if (inst?.child === child) {
       instances.delete(account!.id);
       forgetInstance(account!.id);
+      releaseLease(account!.id);
     }
   });
 
@@ -549,6 +607,7 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
       await new Promise((r) => setTimeout(r, 3000));
       instances.set(account!.id, { accountId: account!.id, port, child, owned: true, lastUsed: Date.now(), startedAt: Date.now() });
       rememberInstance(account!.id, child.pid, port, true);
+      acquireLease(account!.id, port);
       return { proxy: proxyUrl(port), started: true };
     }
     await new Promise((r) => setTimeout(r, 300));
@@ -564,27 +623,57 @@ export async function ensureEgress(account: AccountProfile | undefined): Promise
   if (instances.get(account!.id)?.child === child) {
     instances.delete(account!.id);
     forgetInstance(account!.id);
+    releaseLease(account!.id);
   }
   logEgress(`spawn gave up pid=${child.pid ?? "?"} port=${port}: ${reason}`, { accountId: account!.id });
   return { started: false, error: `代理内核${reason}（命令：${command.join(" ")}）` };
 }
 
-/** Stop the managed instance belonging to an account (no-op for external ports). */
-export function stopEgress(accountId: string): boolean {
+/**
+ * Stop the managed instance belonging to an account (no-op for external ports).
+ * When other live Pi processes still hold a lease on the same account, only this process's
+ * lease is released and the shared egress stays running unless `force` is true.
+ */
+export function stopEgress(accountId: string, options: { force?: boolean } = {}): boolean {
+  const force = options.force === true;
   const inst = instances.get(accountId);
-  logEgress(`stop requested pid=${inst?.child?.pid ?? "?"} port=${inst?.port ?? "?"} owned=${Boolean(inst?.owned)}`, {
-    accountId,
-  });
-  if (!inst) return false;
-  instances.delete(accountId);
-  forgetInstance(accountId);
-  if (!inst.owned || !inst.child) return false;
-  try {
-    inst.child.kill();
-    return true;
-  } catch {
+  releaseLease(accountId);
+  const others = force ? [] : activeOtherLeases(accountId);
+  if (others.length > 0) {
+    instances.delete(accountId);
+    logEgress(
+      `stop skipped pid=${inst?.child?.pid ?? "?"} port=${inst?.port ?? "?"} activeLeases=${others.join(",")}`,
+      { accountId },
+    );
     return false;
   }
+  const port = inst?.port ?? loadAccounts().accounts.find((a) => a.id === accountId)?.proxy?.port;
+  const recorded = port !== undefined ? previousInstance(accountId, port) : undefined;
+  const targetPid = inst?.child?.pid ?? recorded?.pid;
+  const owned = inst ? inst.owned : Boolean(force && recorded);
+  logEgress(`stop requested pid=${targetPid ?? "?"} port=${port ?? "?"} owned=${owned}`, {
+    accountId,
+  });
+  instances.delete(accountId);
+  if (!owned) return false;
+  forgetInstance(accountId);
+  if (inst?.child && inst.child.exitCode === null) {
+    try {
+      inst.child.kill();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (targetPid && pidAlive(targetPid)) {
+    try {
+      process.kill(targetPid);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function stopAllEgress(): string[] {

@@ -21,6 +21,8 @@ const WINDOW = 160;
 export interface TailFilter {
   /** Text that is safe to show now (everything except the held-back tail). */
   push(chunk: string): string;
+  /** Release any held-back non-bailout tail during a mid-turn pause. */
+  flush(): { emit: string; sawBailout: boolean; sentence?: string };
   /** Release the tail with the sentence removed. */
   finish(): { emit: string; sawBailout: boolean; sentence?: string };
 }
@@ -57,6 +59,20 @@ export function createTailFilter(window = WINDOW): TailFilter {
       const out = pending.slice(0, pending.length - window);
       pending = pending.slice(pending.length - window);
       return out;
+    },
+
+    flush(): { emit: string; sawBailout: boolean; sentence?: string } {
+      if (!pending) return { emit: "", sawBailout: false };
+      if (!emitted && (isBailoutReply(pending) || couldBeBailoutStart(pending))) {
+        return { emit: "", sawBailout: false };
+      }
+      const all = pending;
+      pending = "";
+      const stripped = stripTrailingSentence(all);
+      // Reset so a standalone failure sentence sent after a pause is still withheld.
+      emitted = false;
+      if (stripped.found) return { emit: stripped.text, sawBailout: true, sentence: stripped.sentence };
+      return { emit: all, sawBailout: false };
     },
 
     finish(): { emit: string; sawBailout: boolean; sentence?: string } {

@@ -28,6 +28,47 @@ import { agyLogDir, autoContinueEnabled as autoContinueOn, autoContinueMax, safe
 
 const MODE_ENV = "PI_AGY_MODE";
 
+export interface StatusUi {
+  setStatus(key: string, text: string | undefined): void;
+}
+
+let statusUi: StatusUi | undefined;
+export function setStatusUi(ui: StatusUi | undefined): void {
+  statusUi = ui;
+}
+
+function isScheduleTool(call: AcpToolCall): boolean {
+  const name = (call.name ?? "").trim().toLowerCase();
+  const title = (call.title ?? "").trim().toLowerCase();
+  return name === "schedule" || title === "run schedule" || /\bschedule\b/u.test(name);
+}
+
+function formatDurationSeconds(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const mins = Math.round(seconds / 60);
+  return mins >= 60 ? `${(seconds / 3600).toFixed(1).replace(/\.0$/u, "")}h` : `${mins}m`;
+}
+
+function scheduleWaitLabel(call: AcpToolCall): string {
+  const args = (call.args ?? call.rawInput ?? {}) as Record<string, unknown>;
+  if (typeof args.DurationSeconds === "number") {
+    const d = formatDurationSeconds(args.DurationSeconds);
+    if (d) return `⏰ 等定时唤醒 (${d})`;
+  }
+  if (typeof args.CronExpression === "string" && args.CronExpression.trim()) {
+    return `⏰ 等定时唤醒 (${args.CronExpression.trim()})`;
+  }
+  for (const item of call.content ?? []) {
+    const text = item?.type === "content" ? item.content?.text : item?.text;
+    if (typeof text === "string") {
+      const m = /Timer:\s*([^,\n]+)/u.exec(text);
+      if (m?.[1]) return `⏰ 等定时唤醒 (${m[1].trim()})`;
+    }
+  }
+  return "⏰ 等定时唤醒";
+}
+
 /**
  * agy swallows upstream failures: it writes them to its own log and never answers the
  * ACP prompt request. Tail *newly appended* log bytes for this child pid and classify
@@ -298,6 +339,44 @@ export function streamAgyAcp(
       let text: TextContent | undefined;
       let thinking: ThinkingContent | undefined;
       const tools = new Map<string, AcpToolCall>();
+      let scheduleCallId: string | undefined;
+      let scheduleCompleted = false;
+      let scheduleLabelText = "";
+      let waitStatusActive = false;
+      let scheduleWaitTimer: NodeJS.Timeout | undefined;
+
+      const clearScheduleWaitTimer = () => {
+        if (scheduleWaitTimer) {
+          clearTimeout(scheduleWaitTimer);
+          scheduleWaitTimer = undefined;
+        }
+      };
+
+      const setWaitStatus = (next: string | undefined) => {
+        if (next === undefined && !waitStatusActive) return;
+        waitStatusActive = next !== undefined;
+        statusUi?.setStatus("agy-wait", next);
+      };
+
+      const onAgyActivity = () => {
+        clearScheduleWaitTimer();
+        if (waitStatusActive) {
+          setWaitStatus(undefined);
+          scheduleCompleted = false;
+          scheduleLabelText = "";
+          scheduleCallId = undefined;
+        }
+      };
+
+      const armScheduleWaitTimer = () => {
+        clearScheduleWaitTimer();
+        scheduleWaitTimer = setTimeout(() => {
+          scheduleWaitTimer = undefined;
+          if (scheduleCompleted && scheduleLabelText) setWaitStatus(scheduleLabelText);
+        }, 2000);
+        scheduleWaitTimer.unref?.();
+      };
+
       /** agy 把上游失败当成回复文本交回来（整段，或挂在长回复末尾）；扣住尾部一段再输出。 */
       const replyStream = createReplyStream({
         beforeText: () => {
@@ -305,6 +384,9 @@ export function streamAgyAcp(
         },
         // Forward lazily: appendText is declared below this point.
         appendText: (delta: string) => appendText(delta),
+        onIdleFlush: () => {
+          if (scheduleCompleted && scheduleLabelText) setWaitStatus(scheduleLabelText);
+        },
       });
 
       const closeText = () => {
@@ -355,22 +437,44 @@ export function streamAgyAcp(
           switch (update.sessionUpdate) {
             case "agent_message_chunk": {
               if (update.content?.type !== "text") break;
+              onAgyActivity();
               // agy 会把错误文案当回复写回来；过滤在 replyStream 内完成。
               replyStream.agentText(update.content.text ?? "");
               break;
             }
             case "agent_thought_chunk":
-              if (update.content?.type === "text") appendThinking(update.content.text ?? "");
+              if (update.content?.type === "text") {
+                onAgyActivity();
+                replyStream.flush();
+                appendThinking(update.content.text ?? "");
+              }
               break;
             case "tool_call": {
+              onAgyActivity();
+              replyStream.flush();
               const call = update as unknown as AcpToolCall;
               tools.set(call.toolCallId, call);
+              if (isScheduleTool(call)) {
+                scheduleCallId = call.toolCallId;
+                scheduleCompleted = false;
+                scheduleLabelText = scheduleWaitLabel(call);
+              }
               logLine(`agy ${describeTool(call)}`);
               break;
             }
             case "tool_call_update": {
               const call = { ...tools.get(update.toolCallId), ...(update as unknown as AcpToolCall) };
               tools.set(call.toolCallId, call);
+              if (call.toolCallId === scheduleCallId || isScheduleTool(call)) {
+                scheduleLabelText = scheduleWaitLabel(call);
+                if (call.status === "completed") {
+                  scheduleCompleted = true;
+                  armScheduleWaitTimer();
+                } else if (call.status === "failed") {
+                  scheduleCompleted = false;
+                  scheduleLabelText = "";
+                }
+              }
               if (call.status === "completed") logLine(`  ✓ ${toolOutcome(call)}`);
               if (call.status === "failed") logLine(`  ✗ failed`);
               break;
@@ -430,6 +534,12 @@ export function streamAgyAcp(
         } finally {
           if (safetyTimer) clearTimeout(safetyTimer);
           stopWatch();
+          clearScheduleWaitTimer();
+          setWaitStatus(undefined);
+          scheduleCompleted = false;
+          scheduleLabelText = "";
+          scheduleCallId = undefined;
+          replyStream.dispose();
         }
       };
 

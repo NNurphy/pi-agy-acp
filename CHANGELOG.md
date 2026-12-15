@@ -4,6 +4,28 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.8] - 2026-12-16
+
+### Added
+
+- **Scheduled wait indicator (`agy-wait`).** When `agy` calls `schedule` and pauses to wait for a
+  timer or cron trigger, the extension sets Pi's `agy-wait` status indicator (including the timer
+  duration when reported) and clears it automatically when activity resumes or the turn ends.
+
+### Changed
+
+- **Shared egress now uses per-process leases.** A managed egress engine is spawned detached and
+  tracks each active Pi process under `state/egress/<account>/leases/<pid>.json`. Closing one
+  session or column releases only its own lease and prunes dead PIDs, leaving the shared exit
+  running until the last live Pi process exits. `/agy-account stop <id>` still stops the exit
+  immediately.
+
+### Fixed
+
+- **Reply tail is no longer held back across long mid-turn pauses.** The 160-character bailout
+  window now flushes automatically after 1.5 s of silence (and before tool calls or thinking
+  output) while still intercepting any standalone upstream failure sentence sent afterward.
+
 ## [0.3.7] - 2026-12-14
 
 ### Added

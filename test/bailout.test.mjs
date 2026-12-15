@@ -81,3 +81,32 @@ test("a suspension notice is not shown as an answer and is not retried", async (
   assert.equal(failure.kind, "permission");
   assert.equal(failure.retryable, false);
 });
+
+test("flush releases held-back non-bailout tail mid-turn while still catching a later bailout", () => {
+  const filter = createTailFilter();
+  const body = "第一段分析已完成，等待 14:15 快照。\n" + "细节行\n".repeat(40);
+  const first = filter.push(body);
+  assert.ok(first.length > 0);
+  const flushed = filter.flush();
+  assert.equal(flushed.sawBailout, false);
+  assert.equal(first + flushed.emit, body);
+
+  // A standalone failure sentence arriving after the pause must still be withheld.
+  const later = filter.push(`\n${CANNED}`);
+  assert.equal(later, "");
+  const end = filter.finish();
+  assert.equal(end.sawBailout, true);
+  assert.equal(end.emit, "");
+});
+
+test("flush holds back a partial bailout prefix when nothing has been emitted yet", () => {
+  const filter = createTailFilter();
+  assert.equal(filter.push("There was a network"), "");
+  const mid = filter.flush();
+  assert.equal(mid.emit, "");
+  assert.equal(mid.sawBailout, false);
+  assert.equal(filter.push(" issue connecting to the server, please try again."), "");
+  const end = filter.finish();
+  assert.equal(end.emit, "");
+  assert.equal(end.sawBailout, true);
+});

@@ -50,3 +50,26 @@ test("beforeText runs once per emitted delta so a tool line stays separated", ()
   stream.finish();
   assert.ok(breaks >= 1, "text must be preceded by the separator hook");
 });
+
+test("idle flush emits held-back tail after pause and preserves bailout status for finish", async () => {
+  const shown = [];
+  let idleFlushes = 0;
+  const stream = createReplyStream({
+    appendText: (delta) => shown.push(delta),
+    flushAfterMs: 30,
+    onIdleFlush: () => {
+      idleFlushes += 1;
+    },
+  });
+  const body = "正文第一段\n" + "细节行\n".repeat(45) + "最后一句应该完整吐出。";
+  stream.agentText(body);
+  assert.ok(shown.join("").length < body.length, "tail is buffered during active streaming");
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(shown.join(""), body, "idle flush must release the trailing 160 chars");
+  assert.equal(idleFlushes, 1);
+
+  stream.agentText(`\n${NETWORK}`);
+  const tail = stream.finish();
+  assert.equal(tail.sawBailout, true);
+  assert.equal(shown.join(""), body, "late bailout sentence must not leak after flush");
+});

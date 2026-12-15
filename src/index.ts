@@ -6,7 +6,7 @@ import { egressLogPath, tailEgress } from "./egress-log.ts";
 import { decideSignIn } from "./sign-in.ts";
 import { AGY_MODELS, API_ID, BASE_URL, buildModels, PROVIDER_ID } from "./model-catalog.ts";
 import { forget, liveSessions, setPermissionUi } from "./session.ts";
-import { describeTool, streamAgyAcp } from "./stream.ts";
+import { describeTool, setStatusUi, streamAgyAcp } from "./stream.ts";
 import type { PermissionOutcome, PermissionRequest } from "./acp-client.ts";
 import { describeAgyBinary, resolveAgyBinary } from "./agy-binary.ts";
 import { skipPermissions } from "./config.ts";
@@ -118,6 +118,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
     uiContext = ctx;
     setPermissionUi({ ask });
+    setStatusUi({ setStatus: (key, text) => uiContext?.ui?.setStatus?.(key, text) });
   });
   pi.on("agent_start", (_event, ctx) => {
     uiContext = ctx;
@@ -132,6 +133,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
   pi.on("session_shutdown", (event) => {
     forget();
     setPermissionUi(undefined);
+    setStatusUi(undefined);
     if (event?.reason === "quit") stopAllEgress();
   });
 
@@ -189,7 +191,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
       if (sub === "stop") {
         const id = argv[1];
         if (!id) return ctx.ui.notify("用法: /agy-account stop <id>", "error");
-        ctx.ui.notify(stopEgress(id) ? `已停止 ${id} 的出网实例` : `${id} 没有由插件启动的实例`, "info");
+        ctx.ui.notify(stopEgress(id, { force: true }) ? `已停止 ${id} 的出网实例` : `${id} 没有由插件启动的实例`, "info");
         return;
       }
 
