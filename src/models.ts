@@ -7,6 +7,7 @@
  * budget.
  */
 import { spawn } from "node:child_process";
+import { activeAccountKey } from "./accounts.ts";
 import { agyEnvironment, killProcessTree } from "./acp-client.ts";
 import { agyCommand } from "./config.ts";
 import { allowSpawn, readCatalogue, recordRefreshFailure, recordSpawn, rememberCatalogue } from "./catalogue.ts";
@@ -14,25 +15,37 @@ import { parseModelRows, type AgyModelRow } from "./model-catalog.ts";
 
 let lastStderr = "";
 
+export type ModelsRememberedListener = (rows: AgyModelRow[], accountKey: string) => void;
+let modelsRememberedListener: ModelsRememberedListener | undefined;
+
+export function setModelsRememberedListener(listener: ModelsRememberedListener | undefined): void {
+  modelsRememberedListener = listener;
+}
+
 /** stderr of the most recent `agy models` run — used to tell "signed out" from "network failed". */
 export function lastModelsStderr(): string {
   return lastStderr;
 }
 
-/** The catalogue as last learned. Never starts agy. */
-export function readModelsCache(): AgyModelRow[] {
-  return readCatalogue().rows.map((row) => ({ id: row.id, label: row.label }));
+/** The catalogue as last learned for the active (or specified) account. Never starts agy. */
+export function readModelsCache(accountKey = activeAccountKey()): AgyModelRow[] {
+  return readCatalogue(accountKey).rows.map((row) => ({ id: row.id, label: row.label }));
 }
 
 /** Called by a session that already knows the models: costs no extra process. */
-export function rememberModelsFromSession(models: Array<{ modelId?: string; name?: string }> | undefined): void {
+export function rememberModelsFromSession(
+  models: Array<{ modelId?: string; name?: string }> | undefined,
+  accountKey = activeAccountKey(),
+): void {
   const rows = (models ?? [])
     .filter((model) => typeof model?.modelId === "string" && model.modelId)
     .map((model) => ({ id: model.modelId as string, label: model.name ?? (model.modelId as string) }));
-  rememberCatalogue(rows, "session");
+  if (!rows.length) return;
+  rememberCatalogue(rows, "session", accountKey);
+  modelsRememberedListener?.(rows, accountKey);
 }
 
-let inFlight: Promise<AgyModelRow[]> | undefined;
+const inFlightByAccount = new Map<string, Promise<AgyModelRow[]>>();
 
 /**
  * Explicit refresh — the only place that starts `agy models`.
@@ -41,9 +54,11 @@ let inFlight: Promise<AgyModelRow[]> | undefined;
  */
 export function refreshModels(
   env: Record<string, string | undefined>,
-  options: { reason: string; signal?: AbortSignal },
+  options: { reason: string; accountKey?: string; signal?: AbortSignal },
 ): Promise<AgyModelRow[]> {
-  if (inFlight) return inFlight;
+  const accountKey = options.accountKey ?? activeAccountKey();
+  const existing = inFlightByAccount.get(accountKey);
+  if (existing) return existing;
 
   const gate = allowSpawn();
   if (!gate.allowed) {
@@ -63,7 +78,7 @@ export function refreshModels(
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch {
-      recordRefreshFailure();
+      recordRefreshFailure(accountKey);
       resolve([]);
       return;
     }
@@ -80,18 +95,20 @@ export function refreshModels(
       options.signal?.removeEventListener("abort", onAbort);
       lastStderr = stderr;
       const rows = parseModelRows(stdout);
-      if (rows.length) rememberCatalogue(rows, "cli");
-      else recordRefreshFailure();
+      if (rows.length) {
+        rememberCatalogue(rows, "cli", accountKey);
+        modelsRememberedListener?.(rows, accountKey);
+      } else {
+        recordRefreshFailure(accountKey);
+      }
       resolve(rows);
     };
     child.once("error", done);
     child.once("close", done);
-
-    value.finally(() => {
-      if (inFlight === value) inFlight = undefined;
-    });
+  }).finally(() => {
+    if (inFlightByAccount.get(accountKey) === value) inFlightByAccount.delete(accountKey);
   });
 
-  inFlight = value;
+  inFlightByAccount.set(accountKey, value);
   return value;
 }

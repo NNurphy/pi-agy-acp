@@ -8,7 +8,7 @@
  *    which costs nothing extra — or after an explicit refresh.
  * 2. Every actual agy start is counted. Nothing in a code path that can run on a timer may start one.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stateDir } from "./config.ts";
 
@@ -19,26 +19,65 @@ export interface CatalogueRow {
 
 export type CatalogueSource = "session" | "cli";
 
-interface State {
+export const DEFAULT_ACCOUNT_KEY = "default";
+
+interface AccountCatalogue {
   rows: CatalogueRow[];
   updatedAt: number;
   source?: CatalogueSource;
   failures: { attempts: number; lastAt: number };
+}
+
+interface State {
+  /** Legacy flat catalogue kept only for backward compatibility with `"default"`. */
+  rows?: CatalogueRow[];
+  updatedAt?: number;
+  source?: CatalogueSource;
+  failures?: { attempts: number; lastAt: number };
+  accounts: Record<string, AccountCatalogue>;
   ledger: { day: string; spawned: number; byReason: Record<string, number> };
   /** Process gate: recent start times and a cooldown set by an account-level refusal. */
   gate: { starts: number[]; cooldownUntil: number; cooldownWhy?: string };
 }
 
-const EMPTY: State = {
+const EMPTY_ACCOUNT: AccountCatalogue = {
   rows: [],
   updatedAt: 0,
   failures: { attempts: 0, lastAt: 0 },
+};
+
+const EMPTY: State = {
+  accounts: {},
   ledger: { day: "", spawned: 0, byReason: {} },
   gate: { starts: [], cooldownUntil: 0 },
 };
 
-function statePath(): string {
+function sanitizeRows(rows: unknown): CatalogueRow[] {
+  return Array.isArray(rows) ? rows.filter((row): row is CatalogueRow => Boolean(row && typeof row.id === "string" && row.id)) : [];
+}
+
+function emptyAccount(): AccountCatalogue {
+  return { rows: [], updatedAt: 0, failures: { attempts: 0, lastAt: 0 } };
+}
+
+function normalizeAccountEntry(raw: Partial<AccountCatalogue> | undefined): AccountCatalogue {
+  return {
+    rows: sanitizeRows(raw?.rows),
+    updatedAt: typeof raw?.updatedAt === "number" ? raw.updatedAt : 0,
+    source: raw?.source === "session" || raw?.source === "cli" ? raw.source : undefined,
+    failures: {
+      attempts: raw?.failures?.attempts ?? 0,
+      lastAt: raw?.failures?.lastAt ?? 0,
+    },
+  };
+}
+
+export function cataloguePath(): string {
   return join(stateDir(), "pi-agy-acp-catalogue.json");
+}
+
+function statePath(): string {
+  return cataloguePath();
 }
 
 function today(): string {
@@ -57,7 +96,7 @@ function readLegacyRows(): CatalogueRow[] {
     const file = legacyPath();
     if (!existsSync(file)) return [];
     const parsed = JSON.parse(readFileSync(file, "utf8")) as CatalogueRow[];
-    return Array.isArray(parsed) ? parsed.filter((row) => row && typeof row.id === "string" && row.id) : [];
+    return sanitizeRows(parsed);
   } catch {
     return [];
   }
@@ -68,23 +107,44 @@ function load(): State {
     const file = statePath();
     if (!existsSync(file)) {
       const legacy = readLegacyRows();
-      if (legacy.length) return { ...EMPTY, rows: legacy, updatedAt: 0, failures: { ...EMPTY.failures }, ledger: { ...EMPTY.ledger }, gate: { ...EMPTY.gate } };
-      return { ...EMPTY, failures: { ...EMPTY.failures }, ledger: { ...EMPTY.ledger }, gate: { ...EMPTY.gate } };
+      if (legacy.length) {
+        return {
+          accounts: { [DEFAULT_ACCOUNT_KEY]: { ...emptyAccount(), rows: legacy, source: "cli" } },
+          ledger: { ...EMPTY.ledger },
+          gate: { ...EMPTY.gate },
+        };
+      }
+      return { accounts: {}, ledger: { ...EMPTY.ledger }, gate: { ...EMPTY.gate } };
     }
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State> | CatalogueRow[];
-    // Older builds wrote a bare array of rows; keep it so upgrading costs no extra agy start.
+    // Older builds wrote a bare array of rows; keep it under default so upgrading costs no extra agy start.
     if (Array.isArray(parsed)) {
-      const rows = parsed.filter((row) => row && typeof row.id === "string" && row.id);
-      return { ...EMPTY, rows, updatedAt: 0, failures: { ...EMPTY.failures }, ledger: { ...EMPTY.ledger }, gate: { ...EMPTY.gate } };
+      const rows = sanitizeRows(parsed);
+      return {
+        accounts: rows.length ? { [DEFAULT_ACCOUNT_KEY]: { ...emptyAccount(), rows } } : {},
+        ledger: { ...EMPTY.ledger },
+        gate: { ...EMPTY.gate },
+      };
+    }
+    const accounts: Record<string, AccountCatalogue> = {};
+    if (parsed.accounts && typeof parsed.accounts === "object") {
+      for (const [key, entry] of Object.entries(parsed.accounts)) {
+        if (key && entry && typeof entry === "object") accounts[key] = normalizeAccountEntry(entry);
+      }
+    }
+    // Preserve untagged legacy top-level rows strictly under DEFAULT_ACCOUNT_KEY so named accounts
+    // never inherit another account's stale model list.
+    const legacyRows = sanitizeRows(parsed.rows);
+    if (!accounts[DEFAULT_ACCOUNT_KEY] && (legacyRows.length || parsed.failures?.attempts)) {
+      accounts[DEFAULT_ACCOUNT_KEY] = normalizeAccountEntry({
+        rows: legacyRows,
+        updatedAt: parsed.updatedAt,
+        source: parsed.source,
+        failures: parsed.failures,
+      });
     }
     return {
-      rows: Array.isArray(parsed.rows) ? parsed.rows.filter((row) => row && typeof row.id === "string" && row.id) : [],
-      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
-      source: parsed.source,
-      failures: {
-        attempts: parsed.failures?.attempts ?? 0,
-        lastAt: parsed.failures?.lastAt ?? 0,
-      },
+      accounts,
       ledger: {
         day: parsed.ledger?.day ?? "",
         spawned: parsed.ledger?.spawned ?? 0,
@@ -97,7 +157,7 @@ function load(): State {
       },
     };
   } catch {
-    return { ...EMPTY, failures: { ...EMPTY.failures }, ledger: { ...EMPTY.ledger } };
+    return { accounts: {}, ledger: { ...EMPTY.ledger }, gate: { ...EMPTY.gate } };
   }
 }
 
@@ -111,26 +171,44 @@ function save(state: State): void {
   }
 }
 
-/** The known catalogue. Never starts agy. */
-export function readCatalogue(): { rows: CatalogueRow[]; updatedAt: number; source?: CatalogueSource } {
+function entryFor(state: State, accountKey = DEFAULT_ACCOUNT_KEY): AccountCatalogue {
+  return state.accounts[accountKey] ?? emptyAccount();
+}
+
+/** The known catalogue for an account. Never starts agy. */
+export function readCatalogue(accountKey = DEFAULT_ACCOUNT_KEY): { rows: CatalogueRow[]; updatedAt: number; source?: CatalogueSource } {
   const state = load();
-  if (state.rows.length) return { rows: state.rows, updatedAt: state.updatedAt, source: state.source };
-  const legacy = readLegacyRows();
-  return { rows: legacy, updatedAt: 0, source: legacy.length ? "cli" : undefined };
+  const entry = entryFor(state, accountKey);
+  if (entry.rows.length) return { rows: entry.rows, updatedAt: entry.updatedAt, source: entry.source };
+  if (accountKey === DEFAULT_ACCOUNT_KEY) {
+    const legacy = readLegacyRows();
+    return { rows: legacy, updatedAt: 0, source: legacy.length ? "cli" : undefined };
+  }
+  return { rows: [], updatedAt: 0, source: undefined };
 }
 
 /**
  * Record a catalogue that came from somewhere real (a session's own model list, or an explicit
- * refresh). No process is started here.
+ * refresh) for a specific account. No process is started here.
  */
-export function rememberCatalogue(rows: CatalogueRow[], source: CatalogueSource): void {
-  if (!rows.length) return;
+export function rememberCatalogue(
+  rows: CatalogueRow[],
+  source: CatalogueSource,
+  accountKey = DEFAULT_ACCOUNT_KEY,
+): boolean {
+  if (!rows.length) return false;
   const state = load();
-  if (state.rows.length && state.updatedAt && Date.now() - state.updatedAt < 60_000) {
-    // Recently learned; keep it stable instead of rewriting on every session open.
-    return;
+  const current = entryFor(state, accountKey);
+  if (source === "session" && current.rows.length && current.updatedAt && Date.now() - current.updatedAt < 60_000) {
+    // Recently learned for this account; keep it stable instead of rewriting on every session open.
+    return false;
   }
-  save({ ...state, rows, updatedAt: Date.now(), source, failures: { attempts: 0, lastAt: 0 } });
+  const accounts = {
+    ...state.accounts,
+    [accountKey]: { rows, updatedAt: Date.now(), source, failures: { attempts: 0, lastAt: 0 } },
+  };
+  save({ ...state, accounts });
+  return true;
 }
 
 /** How many agy processes were started today, and why. */
@@ -152,20 +230,27 @@ export function recordSpawn(reason: string): void {
   save({ ...state, ledger, gate: { ...state.gate, starts } });
 }
 
-/** Record that a refresh attempt failed, so the next one waits. */
-export function recordRefreshFailure(): void {
+/** Record that a refresh attempt failed for this account, so the next one waits. */
+export function recordRefreshFailure(accountKey = DEFAULT_ACCOUNT_KEY): void {
   const state = load();
-  const attempts = Date.now() - state.failures.lastAt > 30 * 60_000 ? 1 : state.failures.attempts + 1;
-  save({ ...state, failures: { attempts, lastAt: Date.now() } });
+  const current = entryFor(state, accountKey);
+  const attempts = Date.now() - current.failures.lastAt > 30 * 60_000 ? 1 : current.failures.attempts + 1;
+  const accounts = {
+    ...state.accounts,
+    [accountKey]: { ...current, failures: { attempts, lastAt: Date.now() } },
+  };
+  save({ ...state, accounts });
 }
 
 /**
- * Whether a refresh may run now. Backoff grows 30s → 2m → 10m → 30m so a flaky network cannot turn
- * a refresh into a poll loop.
+ * Whether a refresh may run now for this account. Backoff grows 30s → 2m → 10m → 30m so a
+ * flaky network cannot turn a refresh into a poll loop.
  */
-export function refreshAllowed(now = Date.now()): { allowed: boolean; waitMs: number; attempts: number } {
+export function refreshAllowed(nowOrAccount?: number | string, maybeNow?: number): { allowed: boolean; waitMs: number; attempts: number } {
+  const accountKey = typeof nowOrAccount === "string" ? nowOrAccount : DEFAULT_ACCOUNT_KEY;
+  const now = typeof nowOrAccount === "number" ? nowOrAccount : (maybeNow ?? Date.now());
   const state = load();
-  const { attempts, lastAt } = state.failures;
+  const { attempts, lastAt } = entryFor(state, accountKey).failures;
   const waits = [30_000, 120_000, 600_000, 1_800_000];
   const waitMs = attempts > 0 ? waits[Math.min(attempts - 1, waits.length - 1)] : 0;
   return { allowed: now - lastAt >= waitMs, waitMs, attempts };
@@ -259,4 +344,62 @@ export function gateState(now = Date.now()): { cooldownMs: number; startsInWindo
     startsInWindow: state.gate.starts.filter((t) => now - t < limits.windowMs).length,
     limits,
   };
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/**
+ * Cross-process lock around refreshing a single account's catalogue so N open Pi columns
+ * never spawn N parallel `agy models` processes when an uncached account becomes active.
+ */
+export async function withRefreshLock<T>(
+  accountKey: string,
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+  timeoutMs = 65_000,
+): Promise<T> {
+  const safe = accountKey.replace(/[^A-Za-z0-9._-]/gu, "_");
+  const lockFile = join(stateDir(), "locks", `${safe || "default"}.lock`);
+  const deadline = Date.now() + timeoutMs;
+
+  while (true) {
+    if (signal?.aborted) throw new Error("刷新已取消");
+    mkdirSync(dirname(lockFile), { recursive: true });
+    try {
+      writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: "wx" });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+      try {
+        const raw = JSON.parse(readFileSync(lockFile, "utf8")) as { pid?: number; at?: number };
+        const age = typeof raw.at === "number" ? Date.now() - raw.at : Number.POSITIVE_INFINITY;
+        const alive = typeof raw.pid === "number" ? (raw.pid === process.pid || isProcessAlive(raw.pid)) : false;
+        if (age > 90_000 || !alive) {
+          rmSync(lockFile, { force: true });
+          continue;
+        }
+      } catch {
+        rmSync(lockFile, { force: true });
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error("等待其他会话完成模型目录刷新超时");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+
+  try {
+    return await fn();
+  } finally {
+    rmSync(lockFile, { force: true });
+  }
 }

@@ -159,6 +159,8 @@ pi --list-models | grep agy-acp
 | `/agy-account use <id>` | 没有账号管理器时，手动指定当前档案 |
 | `/agy-account stop <id>` | 立即停掉 managed 实例（档案保留） |
 | `/agy-account test <id>` · `doctor` · `engine install` | 检查出口、检查前置条件、下载代理内核 |
+| `/agy-node [account] [query]` | 为托管账号选择并固定代理节点、重启出口并探测 `204` |
+| `/agy-acp-sync` | 同步当前账号的模型目录到 Pi（仅从未缓存过时启动一次 `agy`） |
 | `/agy-acp-refresh` | 主动重读模型列表（会启动一次 agy 进程） |
 
 模式按工作目录记忆，重启后仍然有效。

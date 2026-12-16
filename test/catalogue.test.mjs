@@ -126,3 +126,39 @@ test("the daily budget is a hard stop", async () => {
   assert.equal(blocked.allowed, false);
   assert.match(blocked.why ?? "", /上限/u);
 });
+
+test("catalogues are isolated per account and named accounts do not inherit untagged legacy rows", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-per-acct-"));
+  process.env.PI_AGY_STATE_DIR = dir;
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(
+    join(dir, "pi-agy-acp-catalogue.json"),
+    JSON.stringify({
+      rows: [{ id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" }],
+      updatedAt: 1000,
+      source: "session",
+      failures: { attempts: 0, lastAt: 0 },
+      ledger: { day: "", spawned: 0, byReason: {} },
+      gate: { starts: [], cooldownUntil: 0 },
+    }),
+    "utf8",
+  );
+  const cat = await import(`../src/catalogue.ts?peracct=${Date.now()}`);
+
+  assert.equal(cat.readCatalogue("default").rows.length, 1);
+  assert.equal(cat.readCatalogue("account:jp").rows.length, 0, "named account must not inherit untagged legacy cache");
+
+  cat.rememberCatalogue([{ id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" }], "session", "account:hy");
+  cat.rememberCatalogue(
+    [
+      { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+    ],
+    "cli",
+    "account:jp",
+  );
+
+  assert.equal(cat.readCatalogue("account:hy").rows.length, 1);
+  assert.equal(cat.readCatalogue("account:jp").rows.length, 2);
+  assert.equal(cat.spawnLedger().spawned, 0);
+});

@@ -1,5 +1,6 @@
 import { AcpConnection, type PermissionOutcome, type PermissionRequest, type PromptResult, type SessionInfo, type SessionUpdate } from "./acp-client.ts";
 import type { PromptBlock } from "./transcript.ts";
+import { activeAccountKey } from "./accounts.ts";
 import { allowSpawn } from "./catalogue.ts";
 import { rememberModelsFromSession } from "./models.ts";
 
@@ -41,6 +42,7 @@ export class AgySession {
     readonly key: string,
     private readonly env: Record<string, string | undefined>,
     readonly cwd: string,
+    readonly accountKey = activeAccountKey(),
   ) {}
 
   get alive(): boolean {
@@ -71,7 +73,7 @@ export class AgySession {
         this.info.sessionId ??= resumeId;
         this.agySessionId = resumeId;
         this.readCurrent();
-        rememberModelsFromSession(this.info.models?.availableModels);
+        rememberModelsFromSession(this.info.models?.availableModels, this.accountKey);
         return { resumed: true };
       } catch {
         // Fall back to a new session below.
@@ -88,7 +90,7 @@ export class AgySession {
     this.agySessionId = this.info.sessionId;
     this.readCurrent();
     // 会话已经拿到了模型目录，顺手记下来：以后列模型/查登录态都不必再起 agy。
-    rememberModelsFromSession(this.info.models?.availableModels);
+    rememberModelsFromSession(this.info.models?.availableModels, this.accountKey);
     return { resumed: false };
   }
 
@@ -198,10 +200,10 @@ export async function openSession(
   key: string,
   env: Record<string, string | undefined>,
   cwd: string,
-  options: { tryResume: boolean },
+  options: { tryResume: boolean; accountKey?: string },
 ): Promise<{ session: AgySession; resumed: boolean }> {
   sessions.get(key)?.close();
-  const session = new AgySession(key, env, cwd);
+  const session = new AgySession(key, env, cwd, options.accountKey ?? activeAccountKey());
   const memory = remembered.get(key);
   const resumeId = options.tryResume && memory?.cwd === cwd ? memory.agySessionId : undefined;
   const { resumed } = await session.open(resumeId);

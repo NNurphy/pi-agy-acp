@@ -4,6 +4,36 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.9] - 2026-12-16
+
+### Added
+
+- **Per-account model catalogues and automatic Pi registry sync.** Model catalogues are now cached
+  per account (`accounts.<key>.rows` in `pi-agy-acp-catalogue.json`). Switching accounts (via
+  `/agy-account use` or an external account manager) automatically syncs Pi's own model store
+  (`models-store.json`) and live runtime snapshot through `modelRegistry.refresh(...)`:
+  - Switching back to a previously cached account starts **zero** `agy` processes.
+  - Switching to an uncached account uses an exclusive per-account refresh lock (`withRefreshLock`)
+    and routes through that account's own egress proxy so only one `agy models` lookup runs across
+    concurrent columns.
+  - Switching to an account with fewer models cleanly replaces the active provider models rather
+    than leaving higher-tier models behind.
+- **`/agy-node [account] [query]` command.** Pick and pin a proxy node for any managed account
+  from its subscription list (grouped by region or filtered by query), rewrite its egress config,
+  restart the exit, and probe `204` end-to-end.
+- **`/agy-acp-sync` command.** Sync the active account's catalogue into Pi on demand (starts `agy`
+  once only if that account has no cached catalogue yet).
+
+### Fixed
+
+- **Empty/failed model refreshes no longer wipe Pi's stored catalogue.** `fetchModels()` now throws
+  on gate refusal, proxy failure, or empty `agy models` output instead of resolving `[]`, preventing
+  Pi from overwriting `models-store.json` with an empty list.
+- **`/agy-acp-refresh` now uses the active account's egress proxy** and refreshes Pi's live model
+  registry rather than only writing the extension's cache file.
+- **Per-account failure backoff and session tracking.** Refresh backoff is tracked per account,
+  and active ACP sessions are re-opened when the active account key changes.
+
 ## [0.3.8] - 2026-12-16
 
 ### Added

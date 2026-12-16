@@ -167,6 +167,8 @@ Every setting is optional.
 | `/agy-account use <id>` | Select the active account when no account manager is present |
 | `/agy-account stop <id>` | Stop a managed egress instance now (profiles are kept) |
 | `/agy-account test <id>` · `doctor` · `engine install` | Check the exit, check prerequisites, fetch an engine |
+| `/agy-node [account] [query]` | Pick and pin a proxy node for a managed account, restart its exit, and probe `204` |
+| `/agy-acp-sync` | Sync the active account's catalogue into Pi (starts `agy` once only if uncached) |
 | `/agy-acp-refresh` | Re-read the model catalogue from agy (starts one agy process) |
 
 Modes are remembered per working directory and survive restarts.

@@ -87,7 +87,7 @@ function activeFile(): string {
 }
 
 /** Cockpit-style account manager state (only `email` is used). */
-function cockpitAccountFile(): string {
+export function cockpitAccountFile(): string {
   return process.env.PI_AGY_ACCOUNT_SOURCE_FILE || join(homedir(), ".cockpit_tools", "current_account.json");
 }
 
@@ -166,6 +166,20 @@ export function resolveActiveAccount(config = loadAccounts()): ActiveAccount {
   const id = manualOverride();
   const account = id ? config.accounts.find((a) => a.id === id) : undefined;
   return { account, source: "manual" };
+}
+
+/**
+ * Stable key for per-account cached state (like model catalogues).
+ * Separates configured profiles (`account:<id>`) and unmatched Cockpit emails (`email:<addr>`),
+ * falling back to `"default"` when no account is active.
+ */
+export function activeAccountKey(config = loadAccounts()): string {
+  const active = resolveActiveAccount(config);
+  if (active.account?.id) return `account:${active.account.id}`;
+  if (active.identity) return `email:${normalizeEmail(active.identity).toLowerCase()}`;
+  const email = config.accountSource === "auto" ? currentAccountEmail() : undefined;
+  if (email) return `email:${normalizeEmail(email).toLowerCase()}`;
+  return "default";
 }
 
 /** Names of proxies/groups declared in a mihomo-style config (text scan, no YAML parser). */

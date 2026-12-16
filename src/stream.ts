@@ -14,7 +14,7 @@ import type { AcpToolCall, SessionUpdate } from "./acp-client.ts";
 import { type AgySession, forget, getSession, openSession, rememberSession } from "./session.ts";
 import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
 import { getMode } from "./mode.ts";
-import { loadAccounts, resolveActiveAccount } from "./accounts.ts";
+import { activeAccountKey, loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { clearCooldown, startCooldown } from "./catalogue.ts";
 import { logEgress } from "./egress-log.ts";
 import { ensureEgress, stopInactiveEgress } from "./egress.ts";
@@ -226,6 +226,9 @@ export function normalizeError(error: unknown): string {
   return message;
 }
 
+/** Which account each Pi session's agy child was started under. */
+const accountByKey = new Map<string, string>();
+
 /**
  * A Pi turn is one agy ACP prompt. agy runs its own loop and tools; Pi receives the
  * streamed reply, thinking, and a log of agy's tool calls as text. Pi never runs a tool.
@@ -248,8 +251,6 @@ export function streamAgyAcp(
   };
 
   let activeSession: AgySession | undefined;
-  /** Which account each Pi session's agy child was started under. */
-  const accountByKey = new Map<string, string>();
   let timedOut = false;
   /** 最近几行 agy 日志（原样），超时或异常时一并展示，避免"无信息下结论"。 */
   const agyLogTail: string[] = [];
@@ -268,15 +269,16 @@ export function streamAgyAcp(
 
       // Continue the agy session only if Pi's history is exactly what agy already has.
       // Account → egress: only this agy child's environment changes.
-      const active = resolveActiveAccount(loadAccounts());
+      const accountsCfg = loadAccounts();
+      const active = resolveActiveAccount(accountsCfg);
+      const accountKey = activeAccountKey(accountsCfg);
       // agy reads the credential when it starts, and validates model ids against that account's
       // catalogue. Reusing a child across an account switch makes every turn fail with
       // "Unknown model ID", so rebuild the session when the account changes.
-      const accountId = active.account?.id ?? "none";
       const previousAccount = accountByKey.get(key);
-      const accountSwitched = previousAccount !== undefined && previousAccount !== accountId;
+      const accountSwitched = previousAccount !== undefined && previousAccount !== accountKey;
       if (accountSwitched) forget(key);
-      accountByKey.set(key, accountId);
+      accountByKey.set(key, accountKey);
       stopInactiveEgress(active.account?.id);
       const egress = await ensureEgress(active.account);
       if (egress.error && active.account?.proxy?.onFailure !== "ambient") throw new Error(egress.error);
@@ -292,7 +294,7 @@ export function streamAgyAcp(
       let session = getSession(key);
       let replay = false;
       if (!session || session.syncedLength !== history.length || session.syncedHash !== historyKey || session.cwd !== cwd) {
-        const opened = await openSession(key, env, cwd, { tryResume: true });
+        const opened = await openSession(key, env, cwd, { tryResume: true, accountKey });
         session = opened.session;
         const resumedInSync =
           opened.resumed && session.syncedLength === history.length && session.syncedHash === historyKey;

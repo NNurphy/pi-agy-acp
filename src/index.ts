@@ -1,18 +1,23 @@
+import { existsSync, watch, type FSWatcher } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createProvider, registerSessionResourceCleanup } from "@earendil-works/pi-ai";
-import { lastModelsStderr, readModelsCache, refreshModels } from "./models.ts";
-import { gateState, refreshAllowed, spawnLedger } from "./catalogue.ts";
+import { lastModelsStderr, readModelsCache, refreshModels, setModelsRememberedListener } from "./models.ts";
+import { cataloguePath, gateState, recordRefreshFailure, refreshAllowed, spawnLedger, withRefreshLock } from "./catalogue.ts";
 import { egressLogPath, tailEgress } from "./egress-log.ts";
 import { decideSignIn } from "./sign-in.ts";
-import { AGY_MODELS, API_ID, BASE_URL, buildModels, PROVIDER_ID } from "./model-catalog.ts";
+import { AGY_MODELS, API_ID, BASE_URL, buildModels, type AgyModelRow, PROVIDER_ID } from "./model-catalog.ts";
 import { forget, liveSessions, setPermissionUi } from "./session.ts";
 import { describeTool, setStatusUi, streamAgyAcp } from "./stream.ts";
 import type { PermissionOutcome, PermissionRequest } from "./acp-client.ts";
 import { describeAgyBinary, resolveAgyBinary } from "./agy-binary.ts";
 import { skipPermissions } from "./config.ts";
 import { getMode, MODES, setMode } from "./mode.ts";
-import { accountsFile, currentAccountEmail, loadAccounts, normalizeEmail, resolveActiveAccount, saveAccounts, setManualAccount, validateProfile, type AccountProfile } from "./accounts.ts";
-import { egressStatus, proxyForAccount, resolveEngineBinary, stopEgress, stopAllEgress } from "./egress.ts";
+import { accountsFile, activeAccountKey, cockpitAccountFile, currentAccountEmail, loadAccounts, normalizeEmail, resolveActiveAccount, saveAccounts, setManualAccount, validateProfile, type AccountProfile } from "./accounts.ts";
+import { egressStatus, ensureEgress, probeThroughProxy, proxyForAccount, resolveEngineBinary, stopEgress, stopAllEgress, stopInactiveEgress } from "./egress.ts";
+import { listNodes } from "./egress-config.ts";
+import { matchNodeQuery, switchNode } from "./node-pin.ts";
+import { groupNodeKeywords, nodesMatching, shortlist } from "./wizard-plan.ts";
 
 registerSessionResourceCleanup((sessionId) => forget(sessionId));
 
@@ -33,20 +38,44 @@ function permissionPrompt(request: PermissionRequest): string {
 export default function agyAcpExtension(pi: ExtensionAPI): void {
   let discovered: Set<string> | undefined;
   let uiContext: ExtensionContext | undefined;
+  let registeredSignature = "";
+  let forceFetchAccount: string | undefined;
+  let syncChain: Promise<void> = Promise.resolve();
+  let watchers: FSWatcher[] = [];
+  let accountDebounce: NodeJS.Timeout | undefined;
+  let catalogueDebounce: NodeJS.Timeout | undefined;
+  let watchersStarted = false;
+
+  const signatureFor = (accountKey: string, rows: AgyModelRow[]): string =>
+    `${accountKey}::${rows.map((row) => row.id).join(",")}`;
+
+  const markDiscovered = (accountKey: string, rows: AgyModelRow[]) => {
+    const models = buildModels(rows);
+    discovered = new Set(models.map((model) => model.id));
+    registeredSignature = signatureFor(accountKey, rows);
+    return models;
+  };
 
   /**
    * Listing models runs `agy models`, which needs a working proxy and reflects what the *current*
-   * Antigravity account can actually see. Route it through that account's egress so switching
-   * accounts also refreshes the visible catalog.
+   * Antigravity account can actually see. Ensure the active account's egress is up before
+   * spawning `agy models` so switching accounts does not hit the wrong exit.
    */
-  function modelEnv(): Record<string, string | undefined> {
-    const proxy = proxyForAccount(resolveActiveAccount(loadAccounts()).account);
+  async function ensureModelEnv(): Promise<Record<string, string | undefined>> {
+    const active = resolveActiveAccount(loadAccounts());
+    stopInactiveEgress(active.account?.id);
+    if (!active.account?.proxy) return process.env;
+    const egress = await ensureEgress(active.account);
+    if (egress.error && active.account.proxy.onFailure !== "ambient") {
+      throw new Error(egress.error);
+    }
+    const proxy = egress.proxy ?? proxyForAccount(active.account);
     if (!proxy) return process.env;
     return { ...process.env, HTTPS_PROXY: proxy, HTTP_PROXY: proxy };
   }
 
-  pi.registerProvider(
-    createProvider({
+  function buildProviderConfig(models: ReturnType<typeof buildModels>) {
+    return createProvider({
       id: PROVIDER_ID,
       name: "Antigravity agent (agy ACP, experimental)",
       baseUrl: BASE_URL,
@@ -56,9 +85,10 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
           async check() {
             // 纯本地判断：有目录（来自真实会话或显式刷新）即视为已配置。
             // 这里绝不起 agy 进程——它会被 Pi 的状态查询按轮询节奏调用。
-            const rows = readModelsCache();
+            const accountKey = activeAccountKey();
+            const rows = readModelsCache(accountKey);
             if (rows.length) return { type: "oauth", source: "Antigravity CLI sign-in" };
-            const gate = refreshAllowed();
+            const gate = refreshAllowed(accountKey);
             return {
               type: "oauth",
               source: gate.allowed
@@ -71,30 +101,199 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
           },
         },
       },
-      // 用上次成功抓到的目录占位；`agy models` 拿到新结果后再替换。
-      // 空列表会让「列目录失败」（超时/EOF）时整个 provider 一个模型都不显示。
-      models: buildModels(readModelsCache()),
+      // 基准表保持空数组：切到模型更少的账号时，才不会把旧账号的模型留在内存里；
+      // 真实可用列表由 Pi 的 models-store.json 与 fetchModels() 共同维护。
+      models,
       async fetchModels({ signal }) {
-        // 只用已知目录；绝不因为"列表刷新"而启动 agy。
-        const known = buildModels(readModelsCache());
-        if (known.length) {
-          discovered = new Set(known.map((model) => model.id));
-          return known;
+        // 只用当前账号已知目录；绝不因为"列表刷新"而反复启动 agy。
+        const accountKey = activeAccountKey();
+        const force = forceFetchAccount === accountKey;
+        if (!force) {
+          const cachedRows = readModelsCache(accountKey);
+          if (cachedRows.length) return markDiscovered(accountKey, cachedRows);
         }
-        // 首次运行（还没有目录）才允许一次 bootstrap，且受失败退避约束。
-        const gate = refreshAllowed();
-        if (!gate.allowed) return [];
-        const rows = await refreshModels(modelEnv(), { reason: "bootstrap", signal });
-        const models = buildModels(rows);
-        if (models.length) discovered = new Set(models.map((model) => model.id));
-        return models;
+        return withRefreshLock(
+          accountKey,
+          async () => {
+            if (!force) {
+              const racedRows = readModelsCache(accountKey);
+              if (racedRows.length) return markDiscovered(accountKey, racedRows);
+            }
+            // 该账号还没有任何缓存目录（或用户显式 /agy-acp-refresh）时才允许查一次，且受退避与门禁约束。
+            const gate = refreshAllowed(accountKey);
+            if (!gate.allowed) {
+              throw new Error(`模型目录暂不可刷新（退避中，还需 ${Math.ceil(gate.waitMs / 1000)}s）`);
+            }
+            let env: Record<string, string | undefined>;
+            try {
+              env = await ensureModelEnv();
+            } catch (error) {
+              recordRefreshFailure(accountKey);
+              throw error;
+            }
+            const rows = await refreshModels(env, {
+              reason: force ? "manual" : "bootstrap",
+              accountKey,
+              signal,
+            });
+            const next = buildModels(rows);
+            if (!next.length) {
+              // refreshModels 已记下这次失败；这里必须抛出而不是返回空表：
+              // 返回空表会让 Pi 把空模型列表写进 models-store.json，覆盖上次成功的目录。
+              throw new Error(lastModelsStderr().slice(0, 200) || "agy models 没有返回内容");
+            }
+            return markDiscovered(accountKey, rows);
+          },
+          signal,
+        );
       },
-      filterModels(models) {
-        return discovered ? models.filter((model) => discovered!.has(model.id)) : models;
+      filterModels(candidateModels) {
+        return discovered ? candidateModels.filter((model) => discovered!.has(model.id)) : candidateModels;
       },
       api: { stream: streamAgyAcp, streamSimple: streamAgyAcp },
-    }),
-  );
+    });
+  }
+
+  /**
+   * 走 Pi 官方的 `modelRegistry.refresh({ providers: ["agy-acp"], allowNetwork: true })`：
+   * 由 Pi 自己把新账号目录写进 `~/.pi/agent/models-store.json` 并刷新运行中快照。
+   * 这样任何只读 Pi 官方文件与 RPC 的壳（如 pi-shell）无需任何定制就能直接同步。
+   */
+  function syncModelRegistry(
+    ctx: ExtensionContext | undefined,
+    options: { force?: boolean; allowSpawn?: boolean; signal?: AbortSignal } = {},
+  ): Promise<{ synced: boolean; rows: AgyModelRow[] }> {
+    const run = async (): Promise<{ synced: boolean; rows: AgyModelRow[] }> => {
+      const accountKey = activeAccountKey();
+      const cached = readModelsCache(accountKey);
+      if (!options.force) {
+        if (cached.length && signatureFor(accountKey, cached) === registeredSignature) {
+          return { synced: true, rows: cached };
+        }
+        if (!cached.length && !options.allowSpawn) {
+          return { synced: false, rows: [] };
+        }
+      }
+      const refresher = (ctx?.modelRegistry as { refresh?: (opts: Record<string, unknown>) => Promise<{ errors?: Map<string, Error> }> } | undefined)?.refresh;
+      if (typeof refresher === "function") {
+        if (options.force) forceFetchAccount = accountKey;
+        try {
+          const result = await refresher.call(ctx!.modelRegistry, {
+            providers: [PROVIDER_ID],
+            allowNetwork: true,
+            signal: options.signal,
+          });
+          const err = result?.errors?.get?.(PROVIDER_ID);
+          if (err) throw err;
+          const updated = readModelsCache(accountKey);
+          return { synced: updated.length > 0, rows: updated };
+        } finally {
+          if (options.force && forceFetchAccount === accountKey) forceFetchAccount = undefined;
+        }
+      }
+      // 测试/最小宿主没有 modelRegistry.refresh 时退回本地刷新。
+      if (cached.length && !options.force) {
+        markDiscovered(accountKey, cached);
+        return { synced: true, rows: cached };
+      }
+      return { synced: false, rows: [] };
+    };
+    const next = syncChain.then(run);
+    syncChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  function stopWatchers(): void {
+    clearTimeout(accountDebounce);
+    clearTimeout(catalogueDebounce);
+    accountDebounce = undefined;
+    catalogueDebounce = undefined;
+    for (const w of watchers) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+    watchers = [];
+    watchersStarted = false;
+  }
+
+  function startWatchers(): void {
+    if (watchersStarted) return;
+    watchersStarted = true;
+
+    const scheduleSync = (delayMs: number, allowSpawn: boolean, expectedKey?: string) => {
+      const targetTimer = allowSpawn || expectedKey ? "account" : "catalogue";
+      if (targetTimer === "account") clearTimeout(accountDebounce);
+      else clearTimeout(catalogueDebounce);
+
+      const handle = setTimeout(() => {
+        if (!uiContext) return;
+        if (expectedKey && activeAccountKey() !== expectedKey) return;
+        void syncModelRegistry(uiContext, { allowSpawn }).catch((error) => {
+          if (allowSpawn && uiContext?.hasUI) {
+            const msg = error instanceof Error ? error.message : String(error);
+            uiContext.ui.notify(`切账号后同步模型失败：${msg}`, "warning");
+          }
+        });
+      }, delayMs);
+      handle.unref?.();
+
+      if (targetTimer === "account") accountDebounce = handle;
+      else catalogueDebounce = handle;
+    };
+
+    const cockpitFile = cockpitAccountFile();
+    const cockpitDir = dirname(cockpitFile);
+    const cockpitName = basename(cockpitFile).toLowerCase();
+    if (existsSync(cockpitDir)) {
+      try {
+        const w = watch(cockpitDir, (_event, filename) => {
+          if (filename && String(filename).toLowerCase() !== cockpitName) return;
+          if (loadAccounts().accountSource === "manual") return;
+          const key = activeAccountKey();
+          const cached = readModelsCache(key);
+          if (cached.length && signatureFor(key, cached) === registeredSignature) return;
+          // 已缓存账号 250ms 零唤起切换；从未缓存过的新账号防抖 1.5s，且全进程加锁最多查一次。
+          scheduleSync(cached.length ? 250 : 1500, cached.length === 0, key);
+        });
+        w.unref?.();
+        watchers.push(w);
+      } catch {
+        // ignore watcher failure on unsupported fs
+      }
+    }
+
+    const catFile = cataloguePath();
+    const catDir = dirname(catFile);
+    const catName = basename(catFile).toLowerCase();
+    if (existsSync(catDir)) {
+      try {
+        const w = watch(catDir, (_event, filename) => {
+          if (filename && String(filename).toLowerCase() !== catName) return;
+          const key = activeAccountKey();
+          const cached = readModelsCache(key);
+          if (!cached.length || signatureFor(key, cached) === registeredSignature) return;
+          scheduleSync(200, false);
+        });
+        w.unref?.();
+        watchers.push(w);
+      } catch {
+        // ignore watcher failure on unsupported fs
+      }
+    }
+  }
+
+  const initialAccountKey = activeAccountKey();
+  const initialRows = readModelsCache(initialAccountKey);
+  if (initialRows.length) discovered = new Set(buildModels(initialRows).map((model) => model.id));
+  pi.registerProvider(buildProviderConfig([]));
+  setModelsRememberedListener((_rows, accountKey) => {
+    if (accountKey === activeAccountKey() && uiContext) {
+      void syncModelRegistry(uiContext, { allowSpawn: false }).catch(() => {});
+    }
+  });
 
   // Route agy's permission requests to Pi's UI.
   const ask = async (request: PermissionRequest, signal: AbortSignal): Promise<PermissionOutcome> => {
@@ -115,13 +314,19 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
     return reject ? { outcome: "selected", optionId: reject.optionId } : { outcome: "cancelled" };
   };
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     uiContext = ctx;
     setPermissionUi({ ask });
     setStatusUi({ setStatus: (key, text) => uiContext?.ui?.setStatus?.(key, text) });
+    startWatchers();
+    // startup 阶段 Pi 自己紧接着会跑 modelRuntime.refresh()，这里只做零唤起的缓存同步，避免打断首轮引导。
+    const reason = (event as { reason?: string } | undefined)?.reason;
+    const allowSpawn = Boolean(reason && reason !== "startup");
+    void syncModelRegistry(ctx, { allowSpawn }).catch(() => {});
   });
   pi.on("agent_start", (_event, ctx) => {
     uiContext = ctx;
+    void syncModelRegistry(ctx, { allowSpawn: false }).catch(() => {});
   });
   // A session ending is NOT this plugin ending. The engine process may still be alive and another
   // session may start in the same column; stopping the egress here used to cut the exit out from
@@ -134,12 +339,18 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
     forget();
     setPermissionUi(undefined);
     setStatusUi(undefined);
-    if (event?.reason === "quit") stopAllEgress();
+    if (event?.reason === "quit") {
+      uiContext = undefined;
+      stopWatchers();
+      setModelsRememberedListener(undefined);
+      stopAllEgress();
+    }
   });
 
   // Tie the egress lifetime to the process, not to one session. Best effort only: a SIGKILL cannot
   // be handled, in which case the engine is adopted by the next start.
   const stopOnExit = () => {
+    stopWatchers();
     try {
       stopAllEgress();
     } catch {
@@ -154,6 +365,126 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
     });
   }
 
+
+  /**
+   * /agy-node —— 给托管账号选代理节点：交互选择，或 /agy-node <账号> <节点关键词> 直达。
+   */
+  pi.registerCommand("agy-node", {
+    description: "选择代理节点（/agy-node [账号] [节点关键词]）",
+    handler: async (args, ctx) => {
+      const argv = (args ?? "").trim().split(/\s+/u).filter(Boolean);
+      const cfg = loadAccounts();
+      const active = resolveActiveAccount(cfg);
+      const currentLabel = (account: AccountProfile): string => {
+        const selector = account.proxy?.selector;
+        if (selector?.type === "select" && selector.node) return selector.node;
+        if (selector?.type === "url-test") return `自动挑选（${selector.filter ?? "全部"}）`;
+        if (selector?.type === "fallback") return `自动故障转移（${(selector.order ?? []).join(" > ")}）`;
+        return "自动挑选";
+      };
+
+      let target: AccountProfile | undefined;
+      let query = "";
+      const first = argv[0];
+      const named = first ? cfg.accounts.find((account) => account.id === first) : undefined;
+      if (named) {
+        target = named;
+        query = argv.slice(1).join(" ");
+      } else if (active.account?.proxy?.mode === "managed") {
+        target = active.account;
+        query = argv.join(" ");
+      }
+      if (!target) {
+        const managed = cfg.accounts.filter((account) => account.proxy?.mode === "managed");
+        if (!managed.length) {
+          ctx.ui.notify("没有托管出网的账号，无法选择节点（用 /agy-account list 查看档案）", "error");
+          return;
+        }
+        if (managed.length === 1) {
+          target = managed[0];
+          query = argv.join(" ");
+        } else {
+          const labels = managed.map((account) => `${account.id} · ${account.label}（当前：${currentLabel(account)}）`);
+          const picked = await ctx.ui.select("给哪个账号选节点？", labels);
+          const index = labels.indexOf(picked ?? "");
+          if (index < 0) return;
+          target = managed[index];
+        }
+      }
+      if (!target?.proxy) {
+        ctx.ui.notify(`${target?.id ?? "当前账号"} 没有出网配置`, "error");
+        return;
+      }
+      if (target.proxy.mode !== "managed") {
+        ctx.ui.notify(`${target.id} 使用外部代理，没有插件可选的节点；用 /agy-node <账号> 选择托管账号`, "error");
+        return;
+      }
+
+      const nodes = listNodes(target.proxy, target.id);
+      if (!nodes.length) {
+        ctx.ui.notify(`拿不到 ${target.id} 的节点列表（订阅下载失败？稍后再试）`, "error");
+        return;
+      }
+
+      let chosen: string | undefined;
+      if (query) {
+        const match = matchNodeQuery(nodes, query);
+        if (match.exact) chosen = match.exact;
+        else if (!match.matches.length) {
+          ctx.ui.notify(`没有匹配「${query}」的节点（可用地区：${groupNodeKeywords(nodes).map((k) => k.value).join("、")}）`, "error");
+          return;
+        } else if (match.matches.length === 1) chosen = match.matches[0];
+        else chosen = await ctx.ui.select(`匹配「${query}」的节点`, shortlist(match.matches));
+      } else {
+        let pool = nodes;
+        const keywords = groupNodeKeywords(nodes);
+        if (keywords.length > 1) {
+          const options = [...keywords.map((keyword) => keyword.label), `全部节点 (${nodes.length})`];
+          const picked = await ctx.ui.select(`给 ${target.id} 选节点（当前：${currentLabel(target)}）`, options);
+          if (!picked) return;
+          const keyword = keywords.find((item) => item.label === picked)?.value;
+          if (keyword) pool = nodesMatching(nodes, keyword);
+        }
+        const candidates = shortlist(pool);
+        if (!candidates.length) {
+          ctx.ui.notify("这个范围里没有节点", "error");
+          return;
+        }
+        const labels = candidates.map((node) => (node === currentLabel(target) ? `${node}（当前）` : node));
+        const picked = candidates.length === 1 ? labels[0] : await ctx.ui.select("选一个节点", labels);
+        const index = labels.indexOf(picked ?? "");
+        if (index < 0) return;
+        chosen = candidates[index];
+      }
+      if (!chosen) return;
+
+      const saved = switchNode(target.id, chosen);
+      if (saved.errors.length) {
+        ctx.ui.notify(`未切换：\n- ${saved.errors.join("\n- ")}`, "error");
+        return;
+      }
+      stopEgress(target.id, { force: true });
+      let probeOk = false;
+      let detail = "";
+      try {
+        const started = await ensureEgress(saved.account);
+        if (started.error) detail = started.error;
+        else {
+          const probe = await probeThroughProxy(saved.account!.proxy!.port, 8000, saved.account!.id);
+          probeOk = probe.ok;
+          detail = probe.ok ? "探测通过（HTTP 204）" : `探测失败：${probe.detail}`;
+        }
+      } catch (error) {
+        detail = error instanceof Error ? error.message : String(error);
+      }
+      const notes = [
+        `已把 ${target.id} 切到：${chosen}`,
+        detail || "出网已重启",
+        ...saved.warnings.map((warning) => `注意：${warning}`),
+      ];
+      ctx.ui.notify(notes.join("\n"), probeOk ? "info" : "warning");
+    },
+  });
 
   /**
    * /agy-account —— 账号 ↔ 出网绑定（设计见 docs/ACCOUNTS.md）
@@ -184,7 +515,20 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
         if (!id) return ctx.ui.notify("用法: /agy-account use <id>", "error");
         if (!cfg.accounts.some((a) => a.id === id)) return ctx.ui.notify(`未知账号: ${id}`, "error");
         setManualAccount(id);
-        ctx.ui.notify(`已设为当前账号: ${id}（下一轮生效）`, "info");
+        try {
+          const synced = await syncModelRegistry(ctx, { allowSpawn: true, signal: ctx.signal });
+          ctx.ui.notify(
+            synced.synced
+              ? `已设为当前账号: ${id}，并已同步 ${synced.rows.length} 个模型目录`
+              : `已设为当前账号: ${id}（下一轮生效）`,
+            "info",
+          );
+        } catch (error) {
+          ctx.ui.notify(
+            `已设为当前账号: ${id}，但同步模型目录失败：${error instanceof Error ? error.message : String(error)}`,
+            "warning",
+          );
+        }
         return;
       }
 
@@ -447,29 +791,49 @@ agy 接口: ${probe}`,
     },
   });
 
+  pi.registerCommand("agy-acp-sync", {
+    description: "Sync active account model catalogue into Pi (starts agy once only if uncached)",
+    handler: async (_args, ctx) => {
+      try {
+        const result = await syncModelRegistry(ctx, { allowSpawn: true, signal: ctx.signal });
+        if (result.synced) {
+          ctx.ui.notify(`已同步 ${result.rows.length} 个模型到 Pi 列表`, "info");
+        }
+      } catch (error) {
+        ctx.ui.notify(`同步失败：${error instanceof Error ? error.message : String(error)}`, "error");
+      }
+    },
+  });
+
   pi.registerCommand("agy-acp-refresh", {
     description: "Re-read the model catalogue from agy (starts one agy process)",
     handler: async (_args, ctx) => {
-      const gate = refreshAllowed();
+      const accountKey = activeAccountKey();
+      const gate = refreshAllowed(accountKey);
       if (!gate.allowed) {
         ctx.ui.notify(
-          `上次刷新失败，${Math.ceil((gate.waitMs - (Date.now() - 0)) / 1000) > 0 ? "稍后" : "现在"}再试（已连续失败 ${gate.attempts} 次，间隔 ${Math.round(gate.waitMs / 1000)}s）`,
+          `上次刷新失败，稍后再试（已连续失败 ${gate.attempts} 次，间隔 ${Math.round(gate.waitMs / 1000)}s）`,
           "warning",
         );
         return;
       }
-      const rows = await refreshModels(process.env, { reason: "manual", signal: ctx.signal });
-      ctx.ui.notify(
-        rows.length ? `${rows.length} 个模型已刷新` : `刷新失败：${lastModelsStderr().slice(0, 200) || "agy models 没有返回内容"}`,
-        rows.length ? "info" : "error",
-      );
+      try {
+        const result = await syncModelRegistry(ctx, { force: true, allowSpawn: true, signal: ctx.signal });
+        ctx.ui.notify(
+          result.rows.length ? `${result.rows.length} 个模型已刷新` : `刷新失败：${lastModelsStderr().slice(0, 200) || "agy models 没有返回内容"}`,
+          result.rows.length ? "info" : "error",
+        );
+      } catch (error) {
+        ctx.ui.notify(`刷新失败：${error instanceof Error ? error.message : String(error)}`, "error");
+      }
     },
   });
 
   pi.registerCommand("agy-acp-status", {
     description: "Show agy ACP sessions",
     handler: async (_args, ctx) => {
-      const rows = readModelsCache();
+      const accountKey = activeAccountKey();
+      const rows = readModelsCache(accountKey);
       const ledger = spawnLedger();
       const activeId = resolveActiveAccount().account?.id;
       const gate = gateState();
@@ -482,7 +846,9 @@ agy 接口: ${probe}`,
         .map((session) => `${session.agySessionId} model=${session.current.model} effort=${session.current.effort} mode=${session.current.mode}`)
         .join("\n");
       const lines = [
-        rows.length ? `agy ready, ${rows.length} models (from cache)` : "no catalogue yet (open a session, or /agy-acp-refresh)",
+        rows.length
+          ? `agy ready (${accountKey}), ${rows.length} models (from cache)`
+          : `no catalogue yet for ${accountKey} (open a session, or /agy-acp-refresh)`,
         `agy binary: ${describeAgyBinary(resolveAgyBinary(process.env, process.env))}`,
         `agy processes today: ${ledger.spawned} (${reasons})`,
         gateNote,
