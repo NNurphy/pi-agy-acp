@@ -9,7 +9,7 @@
  * would stop it from working — a port mismatch or a bound DNS port).
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readNodeNames, stateDirPath, type EgressConfig } from "./accounts.ts";
 
@@ -29,13 +29,19 @@ function accountDir(accountId: string): string {
   return join(stateDirPath(), "egress", accountId);
 }
 
-/** Fetch a subscription with a Clash user agent (many providers return YAML only for it). */
+/**
+ * Fetch a subscription with a Clash user agent (many providers return YAML only for it).
+ * Always direct: the subscription is needed to switch away from a dead node, so it must not
+ * depend on any ambient/system proxy being healthy.
+ */
 export function fetchSubscription(url: string, targetFile: string): void {
   mkdirSync(join(targetFile, ".."), { recursive: true });
-  const proxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY;
-  const args = ["-fsSL", "--max-time", "60", "-A", CLASH_UA, "-o", targetFile, url];
-  if (proxy) args.unshift("-x", proxy);
-  execFileSync("curl", args, { stdio: "ignore" });
+  const args = ["-fsSL", "--max-time", "60", "--noproxy", "*", "-A", CLASH_UA, "-o", targetFile, url];
+  const env = { ...process.env };
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) {
+    delete env[key];
+  }
+  execFileSync("curl", args, { stdio: "ignore", env });
 }
 
 /** Providers list quota/expiry pseudo-entries next to real nodes; drop them. */
@@ -45,13 +51,12 @@ export function usableNodes(nodes: string[]): string[] {
   return nodes.filter((n) => n && !INFO_ENTRY.test(n));
 }
 
-/** Download the subscription only when the local copy is missing or stale (10 minutes). */
+/**
+ * A local node list is used as-is. Switching away from a dead node must never wait on a
+ * network download; only fetch the subscription when there is no usable local copy at all.
+ */
 function refreshSubscription(url: string, file: string): void {
-  try {
-    if (existsSync(file) && Date.now() - statSync(file).mtimeMs < 600_000) return;
-  } catch {
-    // fall through and fetch
-  }
+  if (usableNodes(readNodeNames(file)).length) return;
   fetchSubscription(url, file);
 }
 
@@ -62,7 +67,7 @@ export function listNodes(egress: EgressConfig, accountId: string): string[] {
     try {
       refreshSubscription(egress.subscriptionUrl, file);
     } catch {
-      return [];
+      // Only reached when no usable local list exists; keep the same result either way.
     }
     return usableNodes(readNodeNames(file));
   }

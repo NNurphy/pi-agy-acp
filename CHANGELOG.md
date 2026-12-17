@@ -4,6 +4,17 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.10] - 2026-12-17
+
+### Fixed
+
+- **`/agy-node` still works when the current node is down.** It reads the local node list
+  immediately instead of trying to refresh a stale subscription first, so switching away from a
+  dead node never waits on the network.
+- **Subscription downloads bypass proxies.** When no local node list exists yet, the subscription is
+  fetched directly (`curl --noproxy '*'`, proxy environment variables cleared), so an unhealthy
+  ambient proxy cannot block retrieving the node list.
+
 ## [0.3.9] - 2026-12-16
 
 ### Added
