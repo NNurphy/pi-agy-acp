@@ -26,11 +26,13 @@ English: [README.md](README.md)
 - **按目录记模式**：`plan` / `accept-edits` / `auto`，按工作目录记忆，重启不丢。
 - **用它自己的内核，不碰你的客户端**：managed 出口运行的是插件状态目录里的一份内核副本，
   从不借用代理客户端的文件，所以客户端照常启动。
+- **兼容常驻代理内核**：`external` 档案可以绑定 Mihomo `external-controller` 的策略组，
+  `/agy-node` 通过 REST API 热切节点，不启动、不停止、不重启内核。
 
 ## 目录
 
 - [前置条件](#前置条件) · [安装](#安装) · [第一次使用](#第一次使用)
-- [账号与出网](#账号与出网) · [配置](#配置) · [命令](#命令)
+- [账号与出网](#账号与出网) · [常驻代理内核](#使用常驻代理内核external-模式--mihomo-controller) · [配置](#配置) · [命令](#命令)
 - [失败如何提示](#失败如何提示) · [限制](#限制)
 - [开发](#开发) · [文档](#文档) · [许可](#许可)
 
@@ -43,6 +45,7 @@ English: [README.md](README.md)
 | Pi | ≥ 1.5 |
 | Node.js | ≥ 22.19 |
 | Antigravity CLI（`agy`） | 已安装并已登录 |
+| 本地代理内核（可选，多账号出网） | mihomo / Clash.Meta 兼容内核，每个账号一个 `mixed-port`；需要节点热切时提供 `external-controller`（见下文） |
 
 ```bash
 # macOS / Linux
@@ -118,6 +121,52 @@ pi --list-models | grep agy-acp
 关于这套模型的全部细节——配置文件格式、如何识别当前账号、为什么两个账号不能同时跑、出口
 失败时怎么办——见 [docs/ACCOUNTS.md](docs/ACCOUNTS.md)。
 
+### 使用常驻代理内核（external 模式 + Mihomo Controller）
+
+如果你已经有一个常驻的 mihomo / Clash.Meta 内核给多账号和隔离浏览器共用，可以把每个账号以
+`external` 模式绑定到它自己的本地 `mixed-port`。插件不会启动、停止或重启这个内核，只给 `agy`
+子进程的 `HTTPS_PROXY` / `HTTP_PROXY` 指向该账号端口。
+
+要让 `/agy-node` 也能在这个内核上热切节点，内核需要具备这些能力：
+
+1. **每个账号一个独立的本地 `mixed-port`**（例如 `7912`、`7913`）。
+2. **暴露 Mihomo external-controller HTTP API**（例如 `external-controller: 127.0.0.1:9091`，
+   可设 `secret: <Bearer token>`）。插件只会直连 loopback 调用它，完全绕过
+   `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，所以当前代理节点挂了也能切。
+3. **该账号端口背后是一个命名 `select` 策略组**，候选节点放在这个组的列表里。`/agy-node`
+   只从该组的 `all` 列表选节点，天然不会跨区或跨账号误选。
+4. 支持标准 Mihomo REST 接口：
+   - `GET /proxies/{url-encoded-group}` → 返回含 `now`（当前节点）与 `all`（候选列表）的 JSON
+   - `PUT /proxies/{url-encoded-group}`，请求体 `{"name":"<node>"}` → 热切该策略组节点
+   - 可选测延迟：`GET /proxies/{url-encoded-node}/delay?timeout=5000&url=https://www.gstatic.com/generate_204`
+     → 返回含 `delay`（毫秒）的 JSON
+
+在账号档案的 `external` proxy 里填 `controller`、可选 `secret` 和 `group`。例如
+`<state>/pi-agy-acp-accounts.json`：
+
+```jsonc
+{
+  "id": "account-2",
+  "label": "Second account",
+  "match": { "email": "second@example.com" },
+  "proxy": {
+    "mode": "external",
+    "port": 7912,
+    "controller": "http://127.0.0.1:9091",
+    "secret": "optional-bearer-token",
+    "group": "🇯🇵 账号2-日本小号"
+  }
+}
+```
+
+之后运行 `/agy-node` 交互选节点，或用 `/agy-node account-2 日本02` 直接按关键词选，或用
+`/agy-node account-2 --delay` 先测延迟排序再选。控制器热切后插件会用该账号端口做一次
+`generate_204` 探测。未配置 `controller` / `group` 时就是纯 `external` 代理：`/agy-node`
+会提示「纯外部代理无插件可选节点」，节点由代理软件自己控制。
+
+`managed` 模式保持原样：插件按订阅或配置文件启动自己的 mihomo 副本，`/agy-node` 从订阅节点
+列表里选并重启该账号自己的出口。
+
 ---
 
 ## 配置
@@ -159,7 +208,7 @@ pi --list-models | grep agy-acp
 | `/agy-account use <id>` | 没有账号管理器时，手动指定当前档案 |
 | `/agy-account stop <id>` | 立即停掉 managed 实例（档案保留） |
 | `/agy-account test <id>` · `doctor` · `engine install` | 检查出口、检查前置条件、下载代理内核 |
-| `/agy-node [account] [query]` | 为托管账号选择并固定代理节点、重启出口并探测 `204` |
+| `/agy-node [account] [--delay] [query]` | 选择节点：managed 账号更新订阅固定节点并重启自己的出口；配了 Mihomo `controller` + `group` 的 `external` 账号通过 REST API 热切策略组并用该账号端口探测 `204`；`--delay` 可选先测延迟 |
 | `/agy-acp-sync` | 同步当前账号的模型目录到 Pi（仅从未缓存过时启动一次 `agy`） |
 | `/agy-acp-refresh` | 主动重读模型列表（会启动一次 agy 进程） |
 
@@ -240,6 +289,7 @@ src/upstream-errors.ts 错误表与解读
 src/accounts.ts        档案、当前账号识别、校验
 src/egress.ts          出口内核的按需生命周期与健康检查
 src/egress-config.ts   从订阅或配置文件生成引擎配置
+src/mihomo-controller.ts  external 热切用的 Mihomo external-controller 客户端
 src/ports.ts           本机在用什么端口 / 哪个端口空闲
 src/wizard-plan.ts     向导默认值与节点归组（纯函数，有测试）
 ```

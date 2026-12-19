@@ -31,11 +31,14 @@ Google, Pi is only the front end.
 - **Its own engine, never your client's.** A managed egress runs a copy of the engine that lives
   under the plugin's state directory. Your proxy client's own files are never used, so the client
   keeps starting normally.
+- **Works with a long-running proxy core.** An `external` profile can attach to a Mihomo
+  `external-controller` select group; `/agy-node` hot-switches that group over REST without
+  starting, stopping or restarting the core.
 
 ## Contents
 
 - [Requirements](#requirements) · [Install](#install) · [First run](#first-run)
-- [Accounts and egress](#accounts-and-egress) · [Configuration](#configuration) · [Commands](#commands)
+- [Accounts and egress](#accounts-and-egress) · [Long-running proxy core](#using-a-long-running-proxy-core-external-mode--mihomo-controller) · [Configuration](#configuration) · [Commands](#commands)
 - [How failures are reported](#how-failures-are-reported) · [Limitations](#limitations)
 - [Development](#development) · [Documentation](#documentation) · [License](#license)
 
@@ -48,6 +51,7 @@ Google, Pi is only the front end.
 | Pi | ≥ 1.5 |
 | Node.js | ≥ 22.19 |
 | Antigravity CLI (`agy`) | installed and signed in |
+| Local proxy core (optional, account egress) | mihomo / Clash.Meta-compatible, with one `mixed-port` per account and `external-controller` for node hot-switching (see below) |
 
 ```bash
 # macOS / Linux
@@ -126,6 +130,55 @@ Everything about the model — configuration file format, how the active account
 accounts cannot run at the same time, what happens when the exit fails — is in
 [docs/ACCOUNTS.md](docs/ACCOUNTS.md).
 
+### Using a long-running proxy core (external mode + Mihomo controller)
+
+If you already run one long-lived mihomo/Clash.Meta core for several accounts and isolated browsers,
+bind each account to its own local mixed-port in `external` mode. The plugin never starts, stops or
+restarts that core; it only injects `HTTPS_PROXY` / `HTTP_PROXY` pointing at the account port for
+the `agy` child process.
+
+To make `/agy-node` work against that running core, the core must provide:
+
+1. **A separate local `mixed-port` for each account** you bind (for example `7912` and `7913`).
+2. **A Mihomo external-controller HTTP API** (for example `external-controller: 127.0.0.1:9091`,
+   optionally with `secret: <bearer-token>`). It must be reachable directly on loopback; the plugin
+   always calls it directly and ignores `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`.
+3. **A named `select` strategy group on each account's port**, with the nodes you want selectable
+   in that group's candidate list. `/agy-node` only chooses from the group's own `all` list, so it
+   cannot pick a node from another region or account.
+4. The standard Mihomo REST endpoints used by `/agy-node`:
+   - `GET /proxies/{url-encoded-group}` → JSON with `now` (current node) and `all` (candidates)
+   - `PUT /proxies/{url-encoded-group}` with body `{"name":"<node>"}` → switch that group
+   - optional latency test: `GET /proxies/{url-encoded-node}/delay?timeout=5000&url=https://www.gstatic.com/generate_204`
+     → JSON with `delay` in milliseconds
+
+Add `controller`, optional `secret`, and `group` to the account profile's `external` proxy. Example
+in `<state>/pi-agy-acp-accounts.json`:
+
+```jsonc
+{
+  "id": "account-2",
+  "label": "Second account",
+  "match": { "email": "second@example.com" },
+  "proxy": {
+    "mode": "external",
+    "port": 7912,
+    "controller": "http://127.0.0.1:9091",
+    "secret": "optional-bearer-token",
+    "group": "🇯🇵 账号2-日本小号"
+  }
+}
+```
+
+Then `/agy-node` picks the node interactively, or use `/agy-node account-2 日本02` for a direct
+query, or `/agy-node account-2 --delay` to run the optional latency test and choose the fastest.
+After the controller switch the plugin probes that account's port once with `generate_204`. If
+`controller` and `group` are omitted, the account is a plain external proxy: `/agy-node` reports
+that there are no plugin-selectable nodes, and the proxy software alone controls its node.
+
+Managed accounts still work as before: the plugin downloads/starts its own mihomo copy and
+`/agy-node` selects from the subscription node list.
+
 ---
 
 ## Configuration
@@ -167,7 +220,7 @@ Every setting is optional.
 | `/agy-account use <id>` | Select the active account when no account manager is present |
 | `/agy-account stop <id>` | Stop a managed egress instance now (profiles are kept) |
 | `/agy-account test <id>` · `doctor` · `engine install` | Check the exit, check prerequisites, fetch an engine |
-| `/agy-node [account] [query]` | Pick and pin a proxy node for a managed account, restart its exit, and probe `204` |
+| `/agy-node [account] [--delay] [query]` | Pick a node: managed accounts update their subscription pin and restart their own exit; `external` accounts with a Mihomo `controller` + `group` hot-switch that group over REST and probe the account port with `204`. `--delay` optionally measures node latency first. |
 | `/agy-acp-sync` | Sync the active account's catalogue into Pi (starts `agy` once only if uncached) |
 | `/agy-acp-refresh` | Re-read the model catalogue from agy (starts one agy process) |
 
@@ -245,6 +298,7 @@ src/upstream-errors.ts error table and interpretation
 src/accounts.ts        profiles, active-account detection, validation
 src/egress.ts          on-demand engine lifecycle, health checks
 src/egress-config.ts   engine config generation from a subscription or a file
+src/mihomo-controller.ts  Mihomo external-controller client for external hot-switching
 src/ports.ts           what this machine uses / what is free
 src/wizard-plan.ts     setup defaults, node grouping (pure, tested)
 ```

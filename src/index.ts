@@ -17,6 +17,7 @@ import { accountsFile, activeAccountKey, cockpitAccountFile, currentAccountEmail
 import { egressStatus, ensureEgress, probeThroughProxy, proxyForAccount, resolveEngineBinary, stopEgress, stopAllEgress, stopInactiveEgress } from "./egress.ts";
 import { listNodes } from "./egress-config.ts";
 import { matchNodeQuery, switchNode } from "./node-pin.ts";
+import { checkMihomoNodeDelay, readMihomoGroup, switchMihomoGroupNode, type MihomoDelayResult, type MihomoGroupState } from "./mihomo-controller.ts";
 import { groupNodeKeywords, nodesMatching, shortlist } from "./wizard-plan.ts";
 
 registerSessionResourceCleanup((sessionId) => forget(sessionId));
@@ -367,19 +368,41 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
 
 
   /**
-   * /agy-node —— 给托管账号选代理节点：交互选择，或 /agy-node <账号> <节点关键词> 直达。
+   * /agy-node —— 选代理节点：managed 账号走订阅+自带内核；external 账号配置了
+   * controller+group 时走 Mihomo REST API 热切；纯 external 则没有可选节点。
    */
   pi.registerCommand("agy-node", {
-    description: "选择代理节点（/agy-node [账号] [节点关键词]）",
+    description: "选择代理节点（/agy-node [账号] [--delay] [节点关键词]）",
     handler: async (args, ctx) => {
-      const argv = (args ?? "").trim().split(/\s+/u).filter(Boolean);
+      let testDelay = false;
+      const argv = (args ?? "")
+        .trim()
+        .split(/\s+/u)
+        .filter((token) => {
+          if (!token) return false;
+          if (token === "--delay" || token === "--test") {
+            testDelay = true;
+            return false;
+          }
+          return true;
+        });
       const cfg = loadAccounts();
       const active = resolveActiveAccount(cfg);
+      const supportsPicker = (account: AccountProfile): boolean => {
+        const proxy = account.proxy;
+        if (!proxy) return false;
+        if (proxy.mode === "managed") return true;
+        return proxy.mode === "external" && Boolean(proxy.controller && proxy.group);
+      };
       const currentLabel = (account: AccountProfile): string => {
-        const selector = account.proxy?.selector;
+        const proxy = account.proxy;
+        const selector = proxy?.selector;
         if (selector?.type === "select" && selector.node) return selector.node;
         if (selector?.type === "url-test") return `自动挑选（${selector.filter ?? "全部"}）`;
         if (selector?.type === "fallback") return `自动故障转移（${(selector.order ?? []).join(" > ")}）`;
+        if (proxy?.mode === "external") {
+          return proxy.controller && proxy.group ? `策略组：${proxy.group}` : `外部代理:${proxy.port}`;
+        }
         return "自动挑选";
       };
 
@@ -390,33 +413,130 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
       if (named) {
         target = named;
         query = argv.slice(1).join(" ");
-      } else if (active.account?.proxy?.mode === "managed") {
+      } else if (active.account && supportsPicker(active.account)) {
         target = active.account;
         query = argv.join(" ");
       }
       if (!target) {
-        const managed = cfg.accounts.filter((account) => account.proxy?.mode === "managed");
-        if (!managed.length) {
-          ctx.ui.notify("没有托管出网的账号，无法选择节点（用 /agy-account list 查看档案）", "error");
+        const candidates = cfg.accounts.filter(supportsPicker);
+        if (!candidates.length) {
+          ctx.ui.notify("没有可配置节点的账号（纯外部代理无插件可选节点；用 /agy-account list 查看档案）", "error");
           return;
         }
-        if (managed.length === 1) {
-          target = managed[0];
+        if (candidates.length === 1) {
+          target = candidates[0];
           query = argv.join(" ");
         } else {
-          const labels = managed.map((account) => `${account.id} · ${account.label}（当前：${currentLabel(account)}）`);
+          const labels = candidates.map((account) => `${account.id} · ${account.label}（当前：${currentLabel(account)}）`);
           const picked = await ctx.ui.select("给哪个账号选节点？", labels);
           const index = labels.indexOf(picked ?? "");
           if (index < 0) return;
-          target = managed[index];
+          target = candidates[index];
         }
       }
       if (!target?.proxy) {
         ctx.ui.notify(`${target?.id ?? "当前账号"} 没有出网配置`, "error");
         return;
       }
+
+      if (target.proxy.mode === "external") {
+        const { controller, group, secret } = target.proxy;
+        if (!controller || !group) {
+          ctx.ui.notify(`${target.id} 是纯外部代理（未配置 controller/group），纯外部代理无插件可选节点`, "error");
+          return;
+        }
+        let state: MihomoGroupState;
+        try {
+          state = await readMihomoGroup(controller, group, { secret });
+        } catch (error) {
+          ctx.ui.notify(`读取策略组「${group}」失败：${error instanceof Error ? error.message : String(error)}`, "error");
+          return;
+        }
+        const nodes = state.all;
+        const current = state.now;
+        const delays = new Map<string, MihomoDelayResult>();
+        const sortByDelay = async (list: string[]): Promise<string[]> => {
+          await Promise.all(
+            list.map(async (node) => {
+              delays.set(node, await checkMihomoNodeDelay(controller, node, { secret }));
+            }),
+          );
+          return [...list].sort((a, b) => {
+            const da = delays.get(a);
+            const db = delays.get(b);
+            const va = da?.ok && da.delayMs !== undefined ? da.delayMs : Number.POSITIVE_INFINITY;
+            const vb = db?.ok && db.delayMs !== undefined ? db.delayMs : Number.POSITIVE_INFINITY;
+            return va - vb || a.localeCompare(b);
+          });
+        };
+        const delayLabels = (list: string[]): string[] =>
+          list.map((node) => {
+            const result = delays.get(node);
+            const suffix = result?.ok ? `${result.delayMs}ms` : "测速失败";
+            return `${node}${node === current ? "（当前）" : ""} · ${suffix}`;
+          });
+        const pickWithDelay = async (list: string[], title: string): Promise<string | undefined> => {
+          const sorted = await sortByDelay(list);
+          const labels = delayLabels(sorted);
+          if (labels.length === 1) return sorted[0];
+          const picked = await ctx.ui.select(`${title}（延迟）`, labels);
+          const index = labels.indexOf(picked ?? "");
+          return index >= 0 ? sorted[index] : undefined;
+        };
+        const pickFrom = async (list: string[], title: string): Promise<string | undefined> => {
+          if (!list.length) return undefined;
+          if (testDelay) return pickWithDelay(list, title);
+          if (list.length === 1) return list[0];
+          const labels = list.map((node) => (node === current ? `${node}（当前）` : node));
+          const withTest = ["⏱ 测延迟并排序（可选）", ...labels];
+          const picked = await ctx.ui.select(title, withTest);
+          if (!picked) return undefined;
+          if (picked === withTest[0]) return pickWithDelay(list, title);
+          const index = labels.indexOf(picked);
+          return index >= 0 ? list[index] : undefined;
+        };
+
+        let chosen: string | undefined;
+        if (query) {
+          const match = matchNodeQuery(nodes, query);
+          if (match.exact && !testDelay) chosen = match.exact;
+          else if (!match.matches.length) {
+            ctx.ui.notify(`策略组「${group}」没有匹配「${query}」的节点。可选：${nodes.join("、")}`, "error");
+            return;
+          } else if (match.matches.length === 1 && !testDelay) chosen = match.matches[0];
+          else chosen = await pickFrom(match.matches, "选一个节点");
+        } else {
+          chosen = await pickFrom(nodes, `给 ${target.id} 选节点（当前：${current ?? "未知"}）`);
+        }
+        if (!chosen) return;
+        try {
+          await switchMihomoGroupNode(controller, group, chosen, { secret });
+        } catch (error) {
+          ctx.ui.notify(`切换失败：${error instanceof Error ? error.message : String(error)}`, "error");
+          return;
+        }
+        let probeOk = false;
+        let detail = "";
+        try {
+          const probe = await probeThroughProxy(target.proxy.port, 8000, target.id);
+          probeOk = probe.ok;
+          detail = probe.ok ? "端口探测通过（HTTP 204）" : `端口探测失败：${probe.detail}`;
+        } catch (error) {
+          detail = `端口探测失败：${error instanceof Error ? error.message : String(error)}`;
+        }
+        const delay = delays.get(chosen);
+        const delayNote = testDelay && delay
+          ? `\n延迟：${delay.ok ? `${delay.delayMs}ms` : `测速失败（${delay.error ?? "未知"}）`}`
+          : "";
+        ctx.ui.notify(
+          `已把 ${target.id}（策略组「${group}」）热切到：${chosen}${delayNote}\n${detail}`,
+          probeOk ? "info" : "warning",
+        );
+        return;
+      }
+
       if (target.proxy.mode !== "managed") {
-        ctx.ui.notify(`${target.id} 使用外部代理，没有插件可选的节点；用 /agy-node <账号> 选择托管账号`, "error");
+        ctx.ui.notify(`${target.id} 没有可用的节点来源`, "error");
         return;
       }
 

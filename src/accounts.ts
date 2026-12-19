@@ -36,6 +36,12 @@ export interface EgressEngine {
 export interface EgressConfig {
   mode: EgressMode;
   port: number;
+  /** external: optional Mihomo external-controller URL for hot node switching. */
+  controller?: string;
+  /** external: optional Bearer token for the Mihomo controller. */
+  secret?: string;
+  /** external: select strategy group whose `now` node `/agy-node` switches. */
+  group?: string;
   /** managed: subscription URL; the plugin generates a config from it. */
   subscriptionUrl?: string;
   /** managed: an existing config file, used as-is. */

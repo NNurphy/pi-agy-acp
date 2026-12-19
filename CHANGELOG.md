@@ -4,6 +4,29 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.11] - 2026-12-19
+
+### Added
+
+- **Mihomo Controller hot-switching for `external` proxy profiles.** External accounts can now set
+  optional `controller`, `secret`, and `group` fields. When `controller` + `group` are present,
+  `/agy-node` reads that select group's current node (`now`) and its own candidate list (`all`) via
+  `GET /proxies/{group}`, optionally probes node latency via
+  `GET /proxies/{node}/delay?timeout=5000&url=https://www.gstatic.com/generate_204`, switches with
+  `PUT /proxies/{group}` (`{"name":"<node>"}`), and then probes the account's local port once
+  with `generate_204`.
+  - No engine is started, stopped, or restarted for external profiles; session routing still only
+    points `HTTPS_PROXY` / `HTTP_PROXY` at the account port.
+  - All controller requests go directly to the controller URL and ignore
+    `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`, so a dead current node cannot block switching.
+  - `/agy-node` never offers nodes outside the configured group's `all` list; accounts without
+    `controller`/`group` keep the plain external behaviour ("no plugin-selectable nodes").
+  - Managed profiles and their subscription-based `/agy-node` flow are unchanged.
+- **Documentation for running a shared proxy core.** README / README.zh-CN / docs/ACCOUNTS now
+  describe the required mihomo/Clash.Meta capabilities (per-account mixed ports, external-controller
+  API, named `select` groups, REST endpoints) and how to configure and use the plugin when you
+  already run a long-lived multi-port core.
+
 ## [0.3.10] - 2026-12-17
 
 ### Fixed

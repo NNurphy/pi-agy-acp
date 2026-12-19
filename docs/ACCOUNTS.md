@@ -58,7 +58,11 @@ with `PI_AGY_ACCOUNTS_FILE`.
       "match": { "email": "me@example.com" },
       "proxy": {
         "mode": "external",   // reuse a port that is already running
-        "port": 7890
+        "port": 7890,
+        // optional Mihomo controller for /agy-node hot switching (no engine restart)
+        "controller": "http://127.0.0.1:9091",
+        "secret": "optional-bearer-token",
+        "group": "🇯🇵 账号2-日本小号"
       }
     },
     {
@@ -98,7 +102,7 @@ Resolution order per session start:
 
 1. Determine the active account id (see §4).
 2. Look up its `proxy`. None configured → use the ambient proxy of the host process.
-3. `external` → only inject `HTTPS_PROXY`/`HTTP_PROXY` pointing at that port.
+3. `external` → only inject `HTTPS_PROXY`/`HTTP_PROXY` pointing at that port. If `controller` + `group` are set, `/agy-node` reads that select group through the Mihomo REST API and hot-switches its node with `PUT /proxies/{group}`; otherwise it reports that a plain external proxy has no plugin-selectable nodes.
 4. `managed` → ensure the instance on that port is running, then inject it.
 5. The child `agy acp` process gets that value; nothing else on the machine changes.
 
@@ -182,6 +186,25 @@ profile changes. The plugin never edits the user's own Clash/proxy configuration
 `filter` / `excludeFilter` are matched against node names from `baseConfig`; both substring
 and `regex:` forms are accepted, mirroring how the common proxy engines already express this.
 
+### External mode with a Mihomo controller
+
+An `external` profile may also carry `controller`, optional `secret`, and `group`. The plugin still
+only points `agy` at the profile `port` and never starts or stops the external core. For `/agy-node`
+the core is expected to be a mihomo / Clash.Meta-compatible core that:
+
+- exposes one local `mixed-port` per bound account;
+- exposes its `external-controller` REST API (directly reachable on loopback; the plugin ignores
+  `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` when calling it);
+- routes that port through a named `select` group whose candidate list is the group's `all`;
+- implements `GET /proxies/{group}` (returning `now` and `all`), `PUT /proxies/{group}` with
+  `{"name":"<node>"}`, and optionally
+  `GET /proxies/{node}/delay?timeout=5000&url=https://www.gstatic.com/generate_204`.
+
+`/agy-node` switches the group with `PUT`, then probes the account's `port` once with
+`probeThroughProxy` (direct `generate_204`, no system proxy). Without both `controller` and `group`
+the account stays a plain external proxy and the command reports that there are no
+plugin-selectable nodes.
+
 ---
 
 ## 7. Isolation guarantees
@@ -231,6 +254,7 @@ Running two accounts concurrently requires separate OS users or separate machine
 | `/agy-account use <id>` | Manual source: make this the active account |
 | `/agy-account test <id>` | Start the egress, then probe the Antigravity endpoint through it and report the HTTP status |
 | `/agy-account doctor` | Report the profile file, whether an engine binary was found, and which instances are running |
+| `/agy-node [account] [--delay] [query]` | Pick a node: managed accounts update their subscription pin and restart their own exit; external controller profiles hot-switch their `select` group through the Mihomo REST API and probe the account port. `--delay` optionally probes node latency first |
 
 The wizard validates as it goes (port free, binary found, base config parses, node filter
 matches at least one node) and refuses to save an unusable profile.
