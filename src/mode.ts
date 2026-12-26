@@ -6,8 +6,9 @@
  * front end (child engines inherit the host process environment), so the mode is stored per
  * working directory in a small JSON file and can be changed at runtime with `/agy-mode`.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeJsonAtomic } from "./atomic-json.ts";
 import { stateDir } from "./config.ts";
 
 export const MODES = ["default", "accept-edits", "auto", "plan"] as const;
@@ -30,8 +31,7 @@ function load(): Record<string, string> {
 
 function persist(data: Record<string, string>): boolean {
   try {
-    mkdirSync(dirname(STATE_FILE), { recursive: true });
-    writeFileSync(STATE_FILE, JSON.stringify(data, null, 2) + "\n", "utf8");
+    writeJsonAtomic(STATE_FILE, data);
     cache = data;
     return true;
   } catch {

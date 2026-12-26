@@ -10,6 +10,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { writeJsonAtomic } from "./atomic-json.ts";
 import { stateDir } from "./config.ts";
 
 export interface CatalogueRow {
@@ -44,12 +45,6 @@ const EMPTY_ACCOUNT: AccountCatalogue = {
   rows: [],
   updatedAt: 0,
   failures: { attempts: 0, lastAt: 0 },
-};
-
-const EMPTY: State = {
-  accounts: {},
-  ledger: { day: "", spawned: 0, byReason: {} },
-  gate: { starts: [], cooldownUntil: 0 },
 };
 
 function sanitizeRows(rows: unknown): CatalogueRow[] {
@@ -102,29 +97,47 @@ function readLegacyRows(): CatalogueRow[] {
   }
 }
 
-function load(): State {
+function emptyState(): State {
+  return {
+    accounts: {},
+    ledger: { day: "", spawned: 0, byReason: {} },
+    gate: { starts: [], cooldownUntil: 0 },
+  };
+}
+
+function loadWithStatus(): { state: State; corrupted: boolean } {
   try {
     const file = statePath();
     if (!existsSync(file)) {
       const legacy = readLegacyRows();
       if (legacy.length) {
         return {
-          accounts: { [DEFAULT_ACCOUNT_KEY]: { ...emptyAccount(), rows: legacy, source: "cli" } },
-          ledger: { ...EMPTY.ledger },
-          gate: { ...EMPTY.gate },
+          state: {
+            accounts: { [DEFAULT_ACCOUNT_KEY]: { ...emptyAccount(), rows: legacy, source: "cli" } },
+            ledger: { day: "", spawned: 0, byReason: {} },
+            gate: { starts: [], cooldownUntil: 0 },
+          },
+          corrupted: false,
         };
       }
-      return { accounts: {}, ledger: { ...EMPTY.ledger }, gate: { ...EMPTY.gate } };
+      return { state: emptyState(), corrupted: false };
     }
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State> | CatalogueRow[];
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State> | CatalogueRow[] | null;
     // Older builds wrote a bare array of rows; keep it under default so upgrading costs no extra agy start.
     if (Array.isArray(parsed)) {
       const rows = sanitizeRows(parsed);
       return {
-        accounts: rows.length ? { [DEFAULT_ACCOUNT_KEY]: { ...emptyAccount(), rows } } : {},
-        ledger: { ...EMPTY.ledger },
-        gate: { ...EMPTY.gate },
+        state: {
+          accounts: rows.length ? { [DEFAULT_ACCOUNT_KEY]: { ...emptyAccount(), rows } } : {},
+          ledger: { day: "", spawned: 0, byReason: {} },
+          gate: { starts: [], cooldownUntil: 0 },
+        },
+        corrupted: false,
       };
+    }
+    if (!parsed || typeof parsed !== "object") {
+      console.error(`[agy-acp] 模型目录文件结构非法（顶层不是对象或数组），已保留原文件：${file}`);
+      return { state: emptyState(), corrupted: true };
     }
     const accounts: Record<string, AccountCatalogue> = {};
     if (parsed.accounts && typeof parsed.accounts === "object") {
@@ -144,28 +157,40 @@ function load(): State {
       });
     }
     return {
-      accounts,
-      ledger: {
-        day: parsed.ledger?.day ?? "",
-        spawned: parsed.ledger?.spawned ?? 0,
-        byReason: parsed.ledger?.byReason ?? {},
+      state: {
+        accounts,
+        ledger: {
+          day: parsed.ledger?.day ?? "",
+          spawned: parsed.ledger?.spawned ?? 0,
+          byReason: parsed.ledger?.byReason ?? {},
+        },
+        gate: {
+          starts: Array.isArray(parsed.gate?.starts) ? parsed.gate.starts.filter((t) => typeof t === "number") : [],
+          cooldownUntil: typeof parsed.gate?.cooldownUntil === "number" ? parsed.gate.cooldownUntil : 0,
+          cooldownWhy: parsed.gate?.cooldownWhy,
+        },
       },
-      gate: {
-        starts: Array.isArray(parsed.gate?.starts) ? parsed.gate.starts.filter((t) => typeof t === "number") : [],
-        cooldownUntil: typeof parsed.gate?.cooldownUntil === "number" ? parsed.gate.cooldownUntil : 0,
-        cooldownWhy: parsed.gate?.cooldownWhy,
-      },
+      corrupted: false,
     };
-  } catch {
-    return { accounts: {}, ledger: { ...EMPTY.ledger }, gate: { ...EMPTY.gate } };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    const reason = code ?? (error instanceof Error ? error.name : "read-error");
+    console.error(`[agy-acp] 模型目录文件读取/解析失败（${reason}），已保留原文件：${statePath()}`);
+    return { state: emptyState(), corrupted: true };
   }
+}
+
+function load(): State {
+  return loadWithStatus().state;
+}
+
+function warnCorruptedWrite(): void {
+  console.error("[agy-acp] 模型目录文件此前读取失败，已跳过本次写回以免覆盖原文件");
 }
 
 function save(state: State): void {
   try {
-    const file = statePath();
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    writeJsonAtomic(statePath(), state);
   } catch {
     // State is an optimisation; a failure here must never break a turn.
   }
@@ -197,7 +222,12 @@ export function rememberCatalogue(
   accountKey = DEFAULT_ACCOUNT_KEY,
 ): boolean {
   if (!rows.length) return false;
-  const state = load();
+  const loaded = loadWithStatus();
+  if (loaded.corrupted) {
+    warnCorruptedWrite();
+    return false;
+  }
+  const state = loaded.state;
   const current = entryFor(state, accountKey);
   if (source === "session" && current.rows.length && current.updatedAt && Date.now() - current.updatedAt < 60_000) {
     // Recently learned for this account; keep it stable instead of rewriting on every session open.
@@ -220,7 +250,12 @@ export function spawnLedger(): { day: string; spawned: number; byReason: Record<
 
 /** Called immediately before every agy start. Keeps the day's count honest. */
 export function recordSpawn(reason: string): void {
-  const state = load();
+  const loaded = loadWithStatus();
+  if (loaded.corrupted) {
+    warnCorruptedWrite();
+    return;
+  }
+  const state = loaded.state;
   const day = today();
   const ledger = state.ledger.day === day ? state.ledger : { day, spawned: 0, byReason: {} };
   ledger.spawned += 1;
@@ -232,7 +267,12 @@ export function recordSpawn(reason: string): void {
 
 /** Record that a refresh attempt failed for this account, so the next one waits. */
 export function recordRefreshFailure(accountKey = DEFAULT_ACCOUNT_KEY): void {
-  const state = load();
+  const loaded = loadWithStatus();
+  if (loaded.corrupted) {
+    warnCorruptedWrite();
+    return;
+  }
+  const state = loaded.state;
   const current = entryFor(state, accountKey);
   const attempts = Date.now() - current.failures.lastAt > 30 * 60_000 ? 1 : current.failures.attempts + 1;
   const accounts = {
@@ -324,13 +364,23 @@ export function allowSpawn(now = Date.now(), limits = limitsFromEnv()): SpawnDec
 
 /** After an account-level refusal, stop starting agy for a while instead of hammering it. */
 export function startCooldown(ms: number, why: string): void {
-  const state = load();
+  const loaded = loadWithStatus();
+  if (loaded.corrupted) {
+    warnCorruptedWrite();
+    return;
+  }
+  const state = loaded.state;
   save({ ...state, gate: { ...state.gate, cooldownUntil: Date.now() + ms, cooldownWhy: why } });
 }
 
 /** A turn that produced a real answer means the account is healthy again. */
 export function clearCooldown(): void {
-  const state = load();
+  const loaded = loadWithStatus();
+  if (loaded.corrupted) {
+    warnCorruptedWrite();
+    return;
+  }
+  const state = loaded.state;
   if (!state.gate.cooldownUntil) return;
   save({ ...state, gate: { ...state.gate, cooldownUntil: 0, cooldownWhy: undefined } });
 }

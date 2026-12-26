@@ -6,10 +6,11 @@
  * This module is pure data handling: read/write the profile file, resolve the active
  * account, validate a profile. Process control lives in `egress.ts`.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { stateDir } from "./config.ts";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { writeJsonAtomic } from "./atomic-json.ts";
 
 export type EgressMode = "external" | "managed";
 export type SelectorType = "url-test" | "select" | "fallback";
@@ -114,8 +115,7 @@ export function loadAccounts(): AccountsFile {
 
 export function saveAccounts(next: AccountsFile): string {
   const file = accountsFile();
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  writeJsonAtomic(file, next);
   return file;
 }
 
@@ -138,8 +138,7 @@ function manualOverride(): string | undefined {
 
 export function setManualAccount(id: string | null): void {
   const file = activeFile();
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify({ id }, null, 2)}\n`, "utf8");
+  writeJsonAtomic(file, { id });
 }
 
 /** 当前账号邮箱（来自账号管理器的明文状态文件），供向导预填。 */

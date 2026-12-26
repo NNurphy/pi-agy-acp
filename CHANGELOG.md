@@ -4,6 +4,38 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.12] - 2026-12-26
+
+### Fixed
+
+- **Immediate startup model availability & full convergence on account downgrade.** Provider
+  registration now seeds `createProvider` with the synchronously loaded cache for the active
+  account while wrapping `getModels()` / `getAllModels()` to filter by the active account's
+  `discovered` set. Models are resolvable immediately before `models-store.json` restoration
+  finishes, and switching to an account with fewer models no longer leaves higher-tier models
+  stuck in memory (`getModel()` / `getModels()`). Initial `registeredSignature` remains empty
+  so the first `session_start` still performs a zero-spawn `syncModelRegistry` pass.
+- **Atomic writes for shared state JSON & corruption protection.** Added `src/atomic-json.ts`
+  (sibling temp file + `renameSync` with short Windows retry on `EPERM` / `EBUSY` / `EACCES`).
+  `catalogue.ts`, `accounts.ts` (`saveAccounts` / `setManualAccount`), and `mode.ts` now persist
+  atomically. `catalogue.ts` logs a diagnostic summary when the catalogue file fails to parse or
+  has an invalid top-level shape and skips write-backs while corrupted instead of overwriting the
+  original file with empty state (`withRefreshLock` keeps its exclusive `wx` lock semantics).
+- **Actionable masked warning when the active account lacks a session's model.** On
+  `session_start` and after `syncModelRegistry`, the plugin resolves the session's target model
+  from `sessionManager.getBranch()` (falling back to `ctx.model`) so it still detects the mismatch
+  after Pi falls back to a default model. When the active account has a non-empty catalogue that
+  omits the requested `agy-acp` model, it notifies with a masked account identifier (never a full
+  email address) and a clear Chinese hint explaining that the active account does not include the
+  model. Empty catalogues do not trigger a false warning.
+
+### Tests
+
+- Added `test/session-resilience.test.mjs` covering immediate startup catalogue resolution and
+  downgrade convergence, atomic writes and corrupted-catalogue preservation, masked unavailable-model
+  warnings (including empty-catalogue suppression and email-only masking), and rapid
+  `resume`/shutdown + concurrent `syncModelRegistry` + file-watcher convergence with zero spawns.
+
 ## [0.3.11] - 2026-12-19
 
 ### Added

@@ -22,6 +22,67 @@ import { groupNodeKeywords, nodesMatching, shortlist } from "./wizard-plan.ts";
 
 registerSessionResourceCleanup((sessionId) => forget(sessionId));
 
+interface SessionTargetModel {
+  provider: string;
+  modelId: string;
+}
+
+interface SessionBranchEntryLike {
+  type?: string;
+  provider?: string;
+  modelId?: string;
+  message?: { role?: string; api?: string; provider?: string; model?: string };
+}
+
+/** Mask an account identifier for user-facing notices; never exposes a full email address. */
+export function maskAccountIdentifier(raw: string | undefined): string {
+  const value = (raw ?? "").trim();
+  if (!value) return "(未知账号)";
+  if (value.toLowerCase().startsWith("email:")) return maskAccountIdentifier(value.slice(6));
+  if (value.includes("@")) {
+    const at = value.indexOf("@");
+    const local = value.slice(0, at);
+    const domain = value.slice(at + 1);
+    return `${local.slice(0, Math.min(2, local.length))}***@${domain}`;
+  }
+  return value;
+}
+
+function targetFromBranch(branch: unknown): SessionTargetModel | undefined {
+  if (!Array.isArray(branch)) return undefined;
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const entry = branch[i] as SessionBranchEntryLike | undefined;
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.type === "model_change" && typeof entry.provider === "string" && typeof entry.modelId === "string") {
+      return { provider: entry.provider, modelId: entry.modelId };
+    }
+    const message = entry.message;
+    if (
+      entry.type === "message" &&
+      message &&
+      message.role === "assistant" &&
+      message.api !== "pi-virtual" &&
+      typeof message.provider === "string" &&
+      typeof message.model === "string"
+    ) {
+      return { provider: message.provider, modelId: message.model };
+    }
+  }
+  return undefined;
+}
+
+/** Which model the session actually targets, even after Pi falls back to its default model. */
+export function resolveSessionTargetModel(ctx: ExtensionContext | undefined): SessionTargetModel | undefined {
+  const branch = ctx?.sessionManager?.getBranch?.();
+  const fromBranch = targetFromBranch(branch);
+  if (fromBranch) return fromBranch;
+  const model = ctx?.model as { provider?: unknown; id?: unknown } | undefined;
+  if (model && typeof model.provider === "string" && typeof model.id === "string") {
+    return { provider: model.provider, modelId: model.id };
+  }
+  return undefined;
+}
+
 function permissionPrompt(request: PermissionRequest): string {
   const call = request.toolCall;
   const lines = [`agy wants to run: ${describeTool(call)}`];
@@ -46,6 +107,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
   let accountDebounce: NodeJS.Timeout | undefined;
   let catalogueDebounce: NodeJS.Timeout | undefined;
   let watchersStarted = false;
+  let lastUnavailableModelWarning = "";
 
   const signatureFor = (accountKey: string, rows: AgyModelRow[]): string =>
     `${accountKey}::${rows.map((row) => row.id).join(",")}`;
@@ -76,7 +138,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
   }
 
   function buildProviderConfig(models: ReturnType<typeof buildModels>) {
-    return createProvider({
+    const provider = createProvider({
       id: PROVIDER_ID,
       name: "Antigravity agent (agy ACP, experimental)",
       baseUrl: BASE_URL,
@@ -102,8 +164,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
           },
         },
       },
-      // 基准表保持空数组：切到模型更少的账号时，才不会把旧账号的模型留在内存里；
-      // 真实可用列表由 Pi 的 models-store.json 与 fetchModels() 共同维护。
+      // 启动时填入同步读出的已知目录；真实可用列表由 Pi 的 models-store.json 与 fetchModels() 共同维护。
       models,
       async fetchModels({ signal }) {
         // 只用当前账号已知目录；绝不因为"列表刷新"而反复启动 agy。
@@ -153,6 +214,56 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
       },
       api: { stream: streamAgyAcp, streamSimple: streamAgyAcp },
     });
+    const filterByDiscovered = <T extends { id: string }>(list: readonly T[]): readonly T[] =>
+      discovered ? list.filter((model) => discovered!.has(model.id)) : list;
+    // createProvider 会把 input.models 固化为 baselineModels，且 setDynamicModels 是合并而非替换。
+    // 在返回对象上非原地包装读取方法，才能让切到模型更少的账号后旧模型从内存中彻底消失。
+    return {
+      ...provider,
+      getModels: () => filterByDiscovered(provider.getModels()),
+      getAllModels: () => filterByDiscovered(provider.getAllModels?.() ?? provider.getModels()),
+    };
+  }
+
+  function maskedAccountForNotice(accountKey: string): string {
+    const active = resolveActiveAccount(loadAccounts());
+    const raw =
+      active.account?.label?.trim() ||
+      active.account?.id?.trim() ||
+      active.identity?.trim() ||
+      (accountKey.startsWith("email:") ? accountKey.slice(6) : "") ||
+      accountKey;
+    return maskAccountIdentifier(raw);
+  }
+
+  function checkSessionTargetModel(ctx: ExtensionContext | undefined, rows: AgyModelRow[]): void {
+    if (!ctx) return;
+    try {
+      const target = resolveSessionTargetModel(ctx);
+      if (!target || target.provider !== PROVIDER_ID || !rows.length) {
+        lastUnavailableModelWarning = "";
+        return;
+      }
+      const known = new Set(buildModels(rows).map((model) => model.id));
+      if (known.has(target.modelId)) {
+        lastUnavailableModelWarning = "";
+        return;
+      }
+      const accountKey = activeAccountKey();
+      const noticeKey = `${accountKey}::${target.modelId}`;
+      if (noticeKey === lastUnavailableModelWarning) return;
+      const notify = ctx.ui?.notify;
+      if (typeof notify !== "function") return;
+      lastUnavailableModelWarning = noticeKey;
+      const masked = maskedAccountForNotice(accountKey);
+      notify.call(
+        ctx.ui,
+        `会话使用的模型 agy-acp/${target.modelId} 当前不可用：账号 ${masked} 当前账号目录不包含该模型，请切换账号或重选模型。`,
+        "warning",
+      );
+    } catch {
+      // A notice must never break session startup.
+    }
   }
 
   /**
@@ -199,7 +310,10 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
       }
       return { synced: false, rows: [] };
     };
-    const next = syncChain.then(run);
+    const next = syncChain.then(run).then((result) => {
+      checkSessionTargetModel(ctx, result.rows);
+      return result;
+    });
     syncChain = next.then(() => undefined, () => undefined);
     return next;
   }
@@ -288,8 +402,11 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
 
   const initialAccountKey = activeAccountKey();
   const initialRows = readModelsCache(initialAccountKey);
-  if (initialRows.length) discovered = new Set(buildModels(initialRows).map((model) => model.id));
-  pi.registerProvider(buildProviderConfig([]));
+  const initialModels = initialRows.length ? buildModels(initialRows) : [];
+  if (initialModels.length) discovered = new Set(initialModels.map((model) => model.id));
+  // registeredSignature 保持空串：首次 session_start 仍执行一次零唤起的 syncModelRegistry，
+  // 以收敛可能已经过期的 models-store.json。
+  pi.registerProvider(buildProviderConfig(initialModels));
   setModelsRememberedListener((_rows, accountKey) => {
     if (accountKey === activeAccountKey() && uiContext) {
       void syncModelRegistry(uiContext, { allowSpawn: false }).catch(() => {});
@@ -323,6 +440,8 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
     // startup 阶段 Pi 自己紧接着会跑 modelRuntime.refresh()，这里只做零唤起的缓存同步，避免打断首轮引导。
     const reason = (event as { reason?: string } | undefined)?.reason;
     const allowSpawn = Boolean(reason && reason !== "startup");
+    const cachedRows = readModelsCache(activeAccountKey());
+    if (cachedRows.length) checkSessionTargetModel(ctx, cachedRows);
     void syncModelRegistry(ctx, { allowSpawn }).catch(() => {});
   });
   pi.on("agent_start", (_event, ctx) => {
