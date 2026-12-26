@@ -63,6 +63,7 @@ export async function load(url, context, nextLoad) {
         export function forget() {}
         export function liveSessions() { return []; }
         export function setPermissionUi() {}
+        export function setSessionCwd() {}
       \`,
     };
   }

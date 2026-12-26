@@ -107,6 +107,34 @@ export function autoContinueMax(): number {
   return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 2;
 }
 
+/**
+ * Grace period for an aborted prompt before forcibly killing a hung agy child
+ * (`PI_AGY_ABORT_GRACE_MS`, milliseconds; default 4000, minimum 50).
+ */
+export function abortGraceMs(): number {
+  const raw = process.env.PI_AGY_ABORT_GRACE_MS;
+  if (raw === undefined || !raw.trim()) return 4000;
+  const ms = Number(raw);
+  if (!Number.isFinite(ms) || ms <= 0) return 4000;
+  return Math.max(50, ms);
+}
+
+/**
+ * Timeout for one-shot summaries (`PI_AGY_SUMMARY_TIMEOUT`, seconds; default 180).
+ * Returns milliseconds.
+ */
+export function summaryTimeoutMs(): number {
+  const raw = process.env.PI_AGY_SUMMARY_TIMEOUT;
+  const seconds = raw === undefined || !raw.trim() ? 180 : Number(raw);
+  return (Number.isFinite(seconds) && seconds > 0 ? seconds : 180) * 1000;
+}
+
+/** Optional model id for one-shot summaries (`PI_AGY_SUMMARY_MODEL`). */
+export function summaryModelSpec(): string | undefined {
+  const value = process.env.PI_AGY_SUMMARY_MODEL?.trim();
+  return value ? value : undefined;
+}
+
 /** Tail agy's own log for upstream errors (`PI_AGY_WATCH_LOG`, default on). */
 export function watchAgyLog(): boolean {
   return truthy(process.env.PI_AGY_WATCH_LOG, true);

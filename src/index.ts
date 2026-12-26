@@ -7,11 +7,13 @@ import { cataloguePath, gateState, recordRefreshFailure, refreshAllowed, spawnLe
 import { egressLogPath, tailEgress } from "./egress-log.ts";
 import { decideSignIn } from "./sign-in.ts";
 import { AGY_MODELS, API_ID, BASE_URL, buildModels, type AgyModelRow, PROVIDER_ID } from "./model-catalog.ts";
-import { forget, liveSessions, setPermissionUi } from "./session.ts";
+import { forget, liveSessions, setPermissionUi, setSessionCwd } from "./session.ts";
 import { describeTool, setStatusUi, streamAgyAcp } from "./stream.ts";
+import { pickDirectSummaryModels, setDirectSummarizer } from "./summarizer.ts";
+import { contentText } from "./transcript.ts";
 import type { PermissionOutcome, PermissionRequest } from "./acp-client.ts";
 import { describeAgyBinary, resolveAgyBinary } from "./agy-binary.ts";
-import { skipPermissions } from "./config.ts";
+import { skipPermissions, summaryModelSpec } from "./config.ts";
 import { getMode, MODES, setMode } from "./mode.ts";
 import { accountsFile, activeAccountKey, cockpitAccountFile, currentAccountEmail, loadAccounts, normalizeEmail, resolveActiveAccount, saveAccounts, setManualAccount, validateProfile, type AccountProfile } from "./accounts.ts";
 import { egressStatus, ensureEgress, probeThroughProxy, proxyForAccount, resolveEngineBinary, stopEgress, stopAllEgress, stopInactiveEgress } from "./egress.ts";
@@ -111,6 +113,86 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
 
   const signatureFor = (accountKey: string, rows: AgyModelRow[]): string =>
     `${accountKey}::${rows.map((row) => row.id).join(",")}`;
+
+  const recordContextCwd = (ctx: ExtensionContext | undefined): void => {
+    const cwd = (ctx as { cwd?: unknown } | undefined)?.cwd;
+    const sessionId = (
+      ctx as { sessionManager?: { getSessionId?: () => unknown } } | undefined
+    )?.sessionManager?.getSessionId?.();
+    if (typeof cwd === "string" && cwd.trim() && typeof sessionId === "string" && sessionId.trim()) {
+      setSessionCwd(sessionId, cwd);
+    }
+  };
+
+  function buildDirectSummarizer() {
+    return async (request: {
+      systemPrompt: string;
+      userText: string;
+      signal?: AbortSignal;
+    }): Promise<string> => {
+      const registry = uiContext?.modelRegistry as
+        | {
+            getAvailable?: () => unknown[];
+            streamSimple?: (model: unknown, input: unknown, options: unknown) => any;
+            complete?: (model: unknown, input: unknown, options: unknown) => Promise<any>;
+          }
+        | undefined;
+      const available = (registry?.getAvailable?.() ?? []) as Parameters<typeof pickDirectSummaryModels>[0];
+      const candidates = pickDirectSummaryModels(available, summaryModelSpec());
+      if (!candidates.length) throw new Error("no direct text model available");
+      const messages = [
+        {
+          role: "user",
+          content: [{ type: "text", text: request.userText }],
+          timestamp: Date.now(),
+        },
+      ];
+      let lastError: unknown;
+      for (const candidate of candidates.slice(0, 2)) {
+        try {
+          if (request.signal?.aborted) throw new Error("direct summary aborted");
+          let result: any;
+          if (typeof registry?.streamSimple === "function") {
+            const stream = registry.streamSimple(
+              candidate,
+              { systemPrompt: request.systemPrompt, messages },
+              { signal: request.signal, cacheRetention: "none" },
+            );
+            result = typeof stream?.result === "function" ? await stream.result() : await stream;
+          } else if (typeof registry?.complete === "function") {
+            result = await registry.complete(
+              candidate,
+              { systemPrompt: request.systemPrompt, messages },
+              { signal: request.signal, cacheRetention: "none" },
+            );
+          } else {
+            throw new Error("no direct text model available");
+          }
+          if (request.signal?.aborted) throw new Error("direct summary aborted");
+          if (!result) throw new Error("direct summary returned no result");
+          if (
+            result.stopReason === "error" ||
+            result.stopReason === "aborted" ||
+            result.stopReason === "length"
+          ) {
+            throw new Error(`direct summary failed: ${String(result.stopReason)}`);
+          }
+          const blocks: any[] = Array.isArray(result.content) ? result.content : [];
+          if (blocks.some((block) => block?.type === "toolCall")) {
+            throw new Error("direct summary attempted a tool call");
+          }
+          const textBlocks = blocks.filter((block) => block?.type === "text");
+          const text = contentText(textBlocks as Parameters<typeof contentText>[0]).trim();
+          if (!text) throw new Error("direct summary returned empty text");
+          return text;
+        } catch (error) {
+          if (request.signal?.aborted) throw error;
+          lastError = error;
+        }
+      }
+      throw lastError instanceof Error ? lastError : new Error("direct summary failed");
+    };
+  }
 
   const markDiscovered = (accountKey: string, rows: AgyModelRow[]) => {
     const models = buildModels(rows);
@@ -434,6 +516,8 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
 
   pi.on("session_start", (event, ctx) => {
     uiContext = ctx;
+    recordContextCwd(ctx);
+    setDirectSummarizer(buildDirectSummarizer());
     setPermissionUi({ ask });
     setStatusUi({ setStatus: (key, text) => uiContext?.ui?.setStatus?.(key, text) });
     startWatchers();
@@ -446,7 +530,14 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
   });
   pi.on("agent_start", (_event, ctx) => {
     uiContext = ctx;
+    recordContextCwd(ctx);
+    setDirectSummarizer(buildDirectSummarizer());
     void syncModelRegistry(ctx, { allowSpawn: false }).catch(() => {});
+  });
+  pi.on("session_switch", (_event, ctx) => {
+    uiContext = ctx;
+    recordContextCwd(ctx);
+    setDirectSummarizer(buildDirectSummarizer());
   });
   // A session ending is NOT this plugin ending. The engine process may still be alive and another
   // session may start in the same column; stopping the egress here used to cut the exit out from
@@ -461,6 +552,7 @@ export default function agyAcpExtension(pi: ExtensionAPI): void {
     setStatusUi(undefined);
     if (event?.reason === "quit") {
       uiContext = undefined;
+      setDirectSummarizer(undefined);
       stopWatchers();
       setModelsRememberedListener(undefined);
       stopAllEgress();
@@ -999,7 +1091,7 @@ agy 接口: ${probe}`,
   pi.registerCommand("agy-mode", {
     description: "Show/set agy execution mode for this folder (default|accept-edits|auto|plan)",
     handler: async (args, ctx) => {
-      const cwd = process.cwd();
+      const cwd = (ctx as { cwd?: string })?.cwd || process.cwd();
       const arg = (args ?? "").trim().toLowerCase();
       const current = getMode(cwd, process.env) ?? "(agy default)";
       if (!arg) {

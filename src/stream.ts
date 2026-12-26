@@ -11,8 +11,10 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { AcpToolCall, SessionUpdate } from "./acp-client.ts";
-import { type AgySession, forget, getSession, openSession, rememberSession } from "./session.ts";
-import { historyHash, historyPreamble, userBlocks, type PromptBlock } from "./transcript.ts";
+import { type AgySession, forget, getSession, getSessionCwd, openSession, rememberSession, runOneShotNoToolPrompt } from "./session.ts";
+import { contentText, historyHash, historyPreamble, splitTurnMessages, turnUserBlocks, userBlocks, type PromptBlock } from "./transcript.ts";
+import { buildSafeSummaryPrompt, extractSystemPrompt, getDirectSummarizer, isCacheWarmingProbe, isSummarizationRequest } from "./summarizer.ts";
+import { normalizeAgyUsage, preventOuterPiRetry } from "./usage.ts";
 import { getMode } from "./mode.ts";
 import { activeAccountKey, loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { clearCooldown, startCooldown } from "./catalogue.ts";
@@ -24,7 +26,7 @@ import { createReplyStream } from "./reply-stream.ts";
 import { catalogueFailureEvidence } from "./agy-log.ts";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { agyLogDir, autoContinueEnabled as autoContinueOn, autoContinueMax, safetyTimeoutMs as safetyTimeoutFromConfig, watchAgyLog } from "./config.ts";
+import { agyLogDir, autoContinueEnabled as autoContinueOn, autoContinueMax, safetyTimeoutMs as safetyTimeoutFromConfig, summaryTimeoutMs, watchAgyLog } from "./config.ts";
 
 const MODE_ENV = "PI_AGY_MODE";
 
@@ -348,25 +350,22 @@ export function buildPartialProgressSummary(
 export function buildAutoContinueReplayBlocks(params: {
   cwd: string;
   history: readonly Message[];
-  last: Message;
+  last?: Message;
+  turnMessages?: readonly Message[];
   outputContent: AssistantMessage["content"];
   tools: ReadonlyMap<string, AcpToolCall>;
   reason: string;
 }): PromptBlock[] {
-  const { cwd, history, last, outputContent, tools, reason } = params;
+  const { cwd, history, outputContent, tools, reason } = params;
+  const effectiveTurn = params.turnMessages?.length ? params.turnMessages : params.last ? [params.last] : [];
+  const turnBlocks = turnUserBlocks(effectiveTurn);
   const blocks: PromptBlock[] = [];
   const header = [
     `当前工作目录（cwd）：${cwd}`,
     "这是中断后重建的新 agy 会话，完整历史与本轮上下文已由 Pi 在下方重放。",
     "严禁扫描或读取其他 ~/.gemini/antigravity-cli/brain 目录来猜测上下文。",
   ].join("\n");
-  const preamble = historyPreamble(history);
-  if (preamble) {
-    blocks.push({ type: "text", text: `${header}\n\n${preamble}` });
-  } else {
-    blocks.push({ type: "text", text: `${header}\n\n以下是本轮用户的原始消息：` });
-  }
-  blocks.push(...userBlocks(last));
+  const fallbackHeader = `${header}\n\n以下是本轮用户的原始消息：`;
 
   const partialSummary = buildPartialProgressSummary(outputContent, tools);
   const tailParts: string[] = [];
@@ -376,7 +375,18 @@ export function buildAutoContinueReplayBlocks(params: {
   tailParts.push(
     `继续。上次中断原因：${reason}。请严格在当前工作目录（${cwd}）下，基于上述重放的历史、本轮用户原始消息与中断前已产出进度从断点往下做；不要重复已完成的步骤，不要重述计划，也不要读取其他 ~/.gemini/antigravity-cli/brain 目录。`,
   );
-  blocks.push({ type: "text", text: tailParts.join("\n\n") });
+  const tailText = tailParts.join("\n\n");
+  const turnChars = turnBlocks.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : 0), 0);
+  const fixedChars = fallbackHeader.length + turnChars + tailText.length + 16;
+  const preambleBudget = Math.max(6_000, 95_000 - fixedChars);
+  const preamble = historyPreamble(history, { maxChars: preambleBudget });
+  if (preamble) {
+    blocks.push({ type: "text", text: `${header}\n\n${preamble}` });
+  } else {
+    blocks.push({ type: "text", text: fallbackHeader });
+  }
+  blocks.push(...turnBlocks);
+  blocks.push({ type: "text", text: tailText });
   return blocks;
 }
 
@@ -481,10 +491,22 @@ export function streamAgyAcp(
     timestamp: Date.now(),
   };
 
+  if (isCacheWarmingProbe(context, options)) {
+    const errorOutput: AssistantMessage = {
+      ...output,
+      stopReason: "error",
+      errorMessage: "agy-acp does not support 1-token cache warming probes",
+    };
+    stream.push({ type: "error", reason: "error", error: errorOutput });
+    stream.end();
+    return stream;
+  }
+
   let activeSession: AgySession | undefined;
   let syncedActiveSession: AgySession | undefined;
   let activeKey: string | undefined;
   let timedOut = false;
+  let attemptsUsed = 0;
   /** 最近几行 agy 日志（原样），超时或异常时一并展示，避免"无信息下结论"。 */
   const agyLogTail: string[] = [];
   let lastFailure: AgyFailure | undefined;
@@ -493,14 +515,130 @@ export function streamAgyAcp(
     try {
       const turnStartedAt = Date.now();
       const env = { ...(options?.env ?? {}) } as Record<string, string | undefined>;
-      const messages: Message[] = context.messages.filter((message) => message.role !== "system");
-      const last = messages[messages.length - 1];
-      if (last?.role !== "user") throw new Error("agy ACP turns must end with a user message");
-      const history = messages.slice(0, -1);
       const key = options?.sessionId ?? `ephemeral-${Date.now()}-${Math.random()}`;
+
+      if (isSummarizationRequest(context, options)) {
+        const systemPrompt = extractSystemPrompt(context);
+        const userText = context.messages
+          .filter((message) => message.role !== "system")
+          .map((message) => contentText(message.content as any))
+          .filter(Boolean)
+          .join("\n\n");
+        const emitAborted = () => {
+          output.stopReason = "aborted";
+          output.errorMessage = "Cancelled";
+          stream.push({ type: "error", reason: "aborted", error: output });
+          stream.end();
+        };
+        try {
+          const direct = getDirectSummarizer();
+          if (direct) {
+            let summaryText: string | undefined;
+            try {
+              summaryText = await direct({ systemPrompt, userText, signal: options?.signal });
+            } catch {
+              if (options?.signal?.aborted) {
+                emitAborted();
+                return;
+              }
+              summaryText = undefined;
+            }
+            if (options?.signal?.aborted) {
+              emitAborted();
+              return;
+            }
+            if (summaryText && summaryText.trim()) {
+              stream.push({ type: "start", partial: output });
+              output.content.push({ type: "text", text: summaryText });
+              stream.push({ type: "text_start", contentIndex: 0, partial: output });
+              stream.push({ type: "text_delta", contentIndex: 0, delta: summaryText, partial: output });
+              stream.push({ type: "text_end", contentIndex: 0, content: summaryText, partial: output });
+              output.stopReason = "stop";
+              output.diagnostics = [
+                { type: "agy-acp.summary", timestamp: Date.now(), details: { via: "direct-model" } as never },
+              ];
+              stream.push({ type: "done", reason: "stop", message: output });
+              stream.end();
+              return;
+            }
+          }
+
+          const accountsCfg = loadAccounts();
+          const active = resolveActiveAccount(accountsCfg);
+          const accountKey = activeAccountKey(accountsCfg);
+          stopInactiveEgress(active.account?.id);
+          const egress = await ensureEgress(active.account);
+          if (egress.error && active.account?.proxy?.onFailure !== "ambient") throw new Error(egress.error);
+          if (egress.proxy) {
+            env.HTTPS_PROXY = egress.proxy;
+            env.HTTP_PROXY = egress.proxy;
+          }
+          const safePrompt = buildSafeSummaryPrompt(systemPrompt, userText);
+          const res = await runOneShotNoToolPrompt({
+            env,
+            cwd: getSessionCwd(key),
+            model: model.id,
+            effort: effortFor(model, options?.reasoning),
+            blocks: [{ type: "text", text: safePrompt }],
+            signal: options?.signal,
+            timeoutMs: summaryTimeoutMs(),
+            accountKey,
+          });
+          if (options?.signal?.aborted || res.stopReason === "cancelled") {
+            emitAborted();
+            return;
+          }
+          if (!res.text.trim() && res.stopReason !== "max_tokens") {
+            throw new Error("agy 摘要返回空内容");
+          }
+          const normalized = normalizeAgyUsage(res.usage ?? {}, {
+            llmRounds: 1,
+            contextWindow: model.contextWindow,
+          });
+          output.usage.input = normalized.input;
+          output.usage.output = normalized.output;
+          output.usage.cacheRead = normalized.cacheRead;
+          output.usage.cacheWrite = normalized.cacheWrite;
+          output.usage.reasoning = normalized.reasoning;
+          output.usage.totalTokens = normalized.totalTokens;
+          calculateCost(model, output.usage);
+          stream.push({ type: "start", partial: output });
+          output.content.push({ type: "text", text: res.text });
+          stream.push({ type: "text_start", contentIndex: 0, partial: output });
+          stream.push({ type: "text_delta", contentIndex: 0, delta: res.text, partial: output });
+          stream.push({ type: "text_end", contentIndex: 0, content: res.text, partial: output });
+          output.stopReason = res.stopReason === "max_tokens" ? "length" : "stop";
+          output.diagnostics = [
+            { type: "agy-acp.summary", timestamp: Date.now(), details: { via: "agy-oneshot-notool" } as never },
+          ];
+          stream.push({ type: "done", reason: output.stopReason, message: output });
+          stream.end();
+          return;
+        } catch (error) {
+          if (options?.signal?.aborted) {
+            emitAborted();
+            return;
+          }
+          const reason = preventOuterPiRetry(normalizeError(error));
+          output.stopReason = "error";
+          output.errorMessage = reason;
+          stream.push({ type: "error", reason: "error", error: output });
+          stream.end();
+          return;
+        }
+      }
+
+      const messages: Message[] = context.messages.filter((message) => message.role !== "system");
       activeKey = key;
-      const cwd = process.cwd();
+      const cwd = getSessionCwd(key);
+      let session = getSession(key);
+      const { history, turnMessages } = splitTurnMessages(
+        messages,
+        session ? { syncedLength: session.syncedLength, syncedHash: session.syncedHash } : undefined,
+      );
+      if (!turnMessages.length) throw new Error("agy ACP turns must end with a user message");
       const historyKey = historyHash(history);
+      const blocks = turnUserBlocks(turnMessages);
 
       // Continue the agy session only if Pi's history is exactly what agy already has.
       // Account → egress: only this agy child's environment changes.
@@ -567,7 +705,7 @@ export function streamAgyAcp(
         });
       };
 
-      let session = getSession(key);
+      session = getSession(key);
       let replay = false;
       if (
         !session ||
@@ -594,9 +732,13 @@ export function streamAgyAcp(
       activeSession = session;
       await validateAndConfigureSession(session);
 
-      const blocks = userBlocks(last);
       if (replay) {
-        const preamble = historyPreamble(history);
+        const turnBlocksChars = blocks.reduce(
+          (sum, block) => sum + (block.type === "text" ? block.text.length : 0),
+          0,
+        );
+        const preambleBudget = Math.max(8_000, 90_000 - turnBlocksChars);
+        const preamble = historyPreamble(history, { maxChars: preambleBudget });
         if (preamble) blocks.unshift({ type: "text", text: preamble });
       }
 
@@ -712,8 +854,23 @@ export function streamAgyAcp(
       let touchWatchdog: (() => void) | undefined;
       timedOut = false;
 
+      let llmRounds = 1;
+      let sawCompletedToolSinceLastStep = false;
+      let latestStepContextTokens: number | undefined;
+      const noteLlmStep = () => {
+        if (sawCompletedToolSinceLastStep) {
+          llmRounds += 1;
+          sawCompletedToolSinceLastStep = false;
+        }
+      };
+
       const recordLiveActivity = () => {
         syncedActiveSession = session;
+        if (session.syncedLength === 0 && session.syncedHash === "") {
+          session.syncedLength = history.length;
+          session.syncedHash = historyKey;
+          rememberSession(session);
+        }
         touchWatchdog?.();
       };
 
@@ -721,6 +878,7 @@ export function streamAgyAcp(
         update(update: SessionUpdate) {
           switch (update.sessionUpdate) {
             case "agent_message_chunk": {
+              noteLlmStep();
               onAgyActivity();
               recordLiveActivity();
               if (update.content?.type !== "text") break;
@@ -729,6 +887,7 @@ export function streamAgyAcp(
               break;
             }
             case "agent_thought_chunk":
+              noteLlmStep();
               onAgyActivity();
               recordLiveActivity();
               if (update.content?.type === "text") {
@@ -737,6 +896,7 @@ export function streamAgyAcp(
               }
               break;
             case "tool_call": {
+              noteLlmStep();
               onAgyActivity();
               replyStream.flush();
               const call = update as unknown as AcpToolCall;
@@ -765,6 +925,7 @@ export function streamAgyAcp(
                 rawInput: incoming.rawInput ?? prev?.rawInput,
               };
               tools.set(call.toolCallId, call);
+              if (call.status === "completed" || call.status === "failed") sawCompletedToolSinceLastStep = true;
               if (call.toolCallId === scheduleCallId || isScheduleTool(call)) {
                 scheduleCallId = call.toolCallId;
                 scheduleLabelText = scheduleWaitLabel(call);
@@ -799,9 +960,19 @@ export function streamAgyAcp(
               logLine(`  ${allowed ? "approved" : "denied"} in Pi`);
               break;
             }
-            case "usage_update":
+            case "usage_update": {
+              if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
+                latestStepContextTokens = update.used;
+              } else if (
+                typeof update.contextTokens === "number" &&
+                Number.isFinite(update.contextTokens) &&
+                update.contextTokens > 0
+              ) {
+                latestStepContextTokens = update.contextTokens;
+              }
               recordLiveActivity();
               break;
+            }
           }
         },
       };
@@ -935,7 +1106,10 @@ export function streamAgyAcp(
           replyStream.flush();
           const reason = lastFailure ? describeAgyFailure(lastFailure) : normalizeError(error);
           const retryable = !lastFailure || lastFailure.retryable || timedOut;
-          if (!autoContinueEnabled || attempt >= maxAttempts || !retryable || options?.signal?.aborted) throw error;
+          if (!autoContinueEnabled || attempt >= maxAttempts || !retryable || options?.signal?.aborted) {
+            attemptsUsed = attempt;
+            throw error;
+          }
           const waitMs = 1200 * (attempt + 1);
           logLine(`⚠️ ${reason}｜自动继续（第 ${attempt + 1}/${maxAttempts} 次，${Math.round(waitMs / 1000)}s 后）`);
           await new Promise((resolve) => setTimeout(resolve, waitMs));
@@ -964,7 +1138,7 @@ export function streamAgyAcp(
               nextBlocks = buildAutoContinueReplayBlocks({
                 cwd,
                 history,
-                last,
+                turnMessages,
                 outputContent: output.content,
                 tools,
                 reason,
@@ -995,22 +1169,42 @@ export function streamAgyAcp(
       if (!replied && result.stopReason === "end_turn") {
         appendText("\n(agy ended the turn without a reply.)");
       }
+      if (result.stopReason === "max_tokens") {
+        appendText("\n\n---\n⚠️ agy 本轮输出达到单轮长度上限（max_tokens），已保留以上内容；回复「继续」可接着往下做。");
+      }
       closeText();
 
       clearCooldown(); // 这一轮正常结束，说明账号可用
       logEgress(`turn ok account=${active.account?.id ?? "none"} model=${model.id}`, { accountId: active.account?.id });
       const usage = result.usage ?? {};
-      output.usage.input = usage.inputTokens ?? 0;
-      output.usage.output = usage.outputTokens ?? 0;
-      output.usage.cacheRead = usage.cachedReadTokens ?? 0;
-      output.usage.cacheWrite = usage.cachedWriteTokens ?? 0;
-      output.usage.reasoning = usage.thoughtTokens ?? 0;
-      output.usage.totalTokens = output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
+      const normalizedUsage = normalizeAgyUsage(usage, {
+        llmRounds,
+        latestStepContextTokens,
+        contextWindow: model.contextWindow,
+        isError: false,
+      });
+      output.usage.input = normalizedUsage.input;
+      output.usage.output = normalizedUsage.output;
+      output.usage.cacheRead = normalizedUsage.cacheRead;
+      output.usage.cacheWrite = normalizedUsage.cacheWrite;
+      output.usage.reasoning = normalizedUsage.reasoning;
+      output.usage.totalTokens = normalizedUsage.totalTokens;
       calculateCost(model, output.usage);
       output.responseId = session.agySessionId;
       output.rawStopReason = result.stopReason;
       output.diagnostics = [
-        { type: "agy-acp.turn", timestamp: Date.now(), details: { agySession: session.agySessionId, replay, tools: tools.size } as never },
+        {
+          type: "agy-acp.turn",
+          timestamp: Date.now(),
+          details: {
+            agySession: session.agySessionId,
+            replay,
+            tools: tools.size,
+            rawUsage: result.usage,
+            llmRounds,
+            latestStepContextTokens,
+          } as never,
+        },
       ];
 
       if (result.stopReason === "cancelled") {
@@ -1021,7 +1215,7 @@ export function streamAgyAcp(
         session.close();
         return;
       }
-      output.stopReason = result.stopReason === "max_tokens" ? "length" : "stop";
+      output.stopReason = "stop";
       if (result.stopReason === "refusal") {
         output.stopReason = "error";
         output.errorMessage = "The model refused to complete the request";
@@ -1082,8 +1276,14 @@ export function streamAgyAcp(
       } catch {
         // best effort
       }
-      output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-      output.errorMessage = reason;
+      if (activeKey) forget(activeKey);
+      const aborted = options?.signal?.aborted === true;
+      output.stopReason = aborted ? "aborted" : "error";
+      let finalReason = reason;
+      if (!aborted && (attemptsUsed > 0 || lastFailure?.retryable === false || timedOut)) {
+        finalReason = preventOuterPiRetry(reason, attemptsUsed > 0 ? attemptsUsed : undefined);
+      }
+      output.errorMessage = finalReason;
       stream.push({ type: "error", reason: output.stopReason, error: output });
       stream.end();
     }

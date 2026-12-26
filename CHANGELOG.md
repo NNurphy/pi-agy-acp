@@ -4,6 +4,35 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.14] - 2026-12-26
+
+### Fixed
+
+- **Safe handling for all Pi internal summarization paths (compaction, `/compact`, branch summaries, and `/bug` reports).**
+  Added `src/summarizer.ts` and `runOneShotNoToolPrompt` in `src/session.ts` to intercept Pi's internal summarization requests instead of sending them into a full-tool live `agy` session:
+  - **Primary path**: delegates to an available configured direct text model via Pi's `modelRegistry` (zero `agy` spawns, live main session untouched, optional override via `PI_AGY_SUMMARY_MODEL`).
+  - **Fallback path**: runs an isolated ephemeral `agy` one-shot process with `--dangerously-skip-permissions` stripped, every permission request unconditionally rejected, any `tool_call` update blocked and cancelled, system prompt + hard zero-tool framing prepended/appended, oversized `<conversation>` bodies middle-trimmed under 90 KB so trailing format instructions are never truncated, tight timeout (`PI_AGY_SUMMARY_TIMEOUT`, default 180s), and no `autoContinue`.
+- **Single-step token usage normalization (`src/usage.ts`).**
+  Tracks actual LLM rounds and ACP `usage_update` context occupancy so multi-step tool loops no longer report cumulative multi-million cached-read totals into Pi's context watermark (eliminating false silent-overflow auto-compactions), while preserving raw counters in `diagnostics`.
+- **Multi-message turn delta & extension-injected context preservation (`src/transcript.ts`).**
+  `splitTurnMessages` and `turnUserBlocks` recognize trailing extension-injected user context blocks (e.g., memory maps / project anchors) alongside the real user message, keeping the live `agy` session synced and reused across turns without per-turn respawns, preserving image blocks intact, and keeping the user's actual request at the end.
+- **Bounded history replay budgets.**
+  Enforced default 85 KB / 90–95 KB total replay budgets in `historyPreamble` and `buildAutoContinueReplayBlocks` (prioritizing recent turns plus an excerpt of the earliest user goal) so large replays never push the user's latest message past `agy`'s ~136 KB input cutoff.
+- **Eliminated double retry amplification across plugin and Pi.**
+  Added `preventOuterPiRetry` (`src/usage.ts`) so errors after `autoContinue` exhausts retries (or known non-retryable / timed-out errors) do not trigger Pi's outer `isRetryableAssistantError` loop on top of plugin retries.
+- **Abort grace period with forced child cleanup.**
+  `AgySession.prompt` now enforces a short grace period (`PI_AGY_ABORT_GRACE_MS`, default 4000ms) after sending `session/cancel`; if a hung `agy` process does not settle in time, its process tree is forcibly closed so Pi's abort never hangs indefinitely.
+- **Session boundary hardening.**
+  - Tracks per-session `cwd` from Pi lifecycle hooks (`session_start` / `agent_start` / `session_switch`) and `/agy-mode` instead of relying only on `process.cwd()`.
+  - Remembers `agySessionId` on first live activity so a first-turn mid-work crash can attempt real `session/load` resume, while terminal failures clear remembered state cleanly.
+  - Rejects Pi 1.9.1 `CacheWarmer` 1-token background probes immediately with zero `agy` spawns.
+  - Maps `max_tokens` on normal agentic turns to `stopReason: "stop"` with a clear continuation note (retaining `rawStopReason: "max_tokens"`) so Pi does not enter a false `isRecoverableLength` overflow-compaction loop.
+  - Records `session` and `summary` launches accurately in the spawn ledger (`recordSpawn`).
+
+### Tests
+
+- Added `test/transcript-and-summary.test.mjs`, `test/session-abort-and-oneshot.test.mjs`, and `test/pi-agy-alignment.test.mjs` (+42 tests; 136/136 passing).
+
 ## [0.3.13] - 2026-12-26
 
 ### Fixed

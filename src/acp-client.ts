@@ -135,15 +135,18 @@ export class AcpConnection {
   private readonly env: Record<string, string | undefined>;
   private readonly cwd: string;
   private readonly handlers: AcpHandlers;
+  private readonly skipPermissionsOverride?: boolean;
 
   constructor(
     env: Record<string, string | undefined>,
     cwd: string,
     handlers: AcpHandlers,
+    options?: { skipPermissions?: boolean },
   ) {
     this.env = env;
     this.cwd = cwd;
     this.handlers = handlers;
+    this.skipPermissionsOverride = options?.skipPermissions;
   }
 
   get alive(): boolean {
@@ -159,7 +162,9 @@ export class AcpConnection {
     const home = agyHome(this.env);
     if (home) await mkdir(home, { recursive: true });
     const acpArgs = ["acp"];
-    if (skipPermissions(this.env)) acpArgs.push("--dangerously-skip-permissions");
+    const shouldSkipPermissions =
+      this.skipPermissionsOverride !== undefined ? this.skipPermissionsOverride : skipPermissions(this.env);
+    if (shouldSkipPermissions) acpArgs.push("--dangerously-skip-permissions");
     const child = spawn(agyCommand(this.env), acpArgs, {
       cwd: this.cwd,
       env: agyEnvironment(this.env),

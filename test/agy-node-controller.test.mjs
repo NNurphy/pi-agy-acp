@@ -32,7 +32,7 @@ export async function load(url, context, nextLoad) {
     return {
       shortCircuit: true,
       format: "module",
-      source: \`export function forget() {} export function liveSessions() { return []; } export function setPermissionUi() {}\`,
+      source: \`export function forget() {} export function liveSessions() { return []; } export function setPermissionUi() {} export function setSessionCwd() {}\`,
     };
   }
   if (url === "mock:stream") {
