@@ -85,7 +85,11 @@ export function skipPermissions(env: Record<string, string | undefined>): boolea
   return truthy(envValue(env, "PI_AGY_SKIP_PERMISSIONS"), false);
 }
 
-/** Last-resort guard so a turn can never hang forever (`PI_AGY_SAFETY_TIMEOUT`, seconds). */
+/**
+ * Inactivity watchdog timeout so a truly stalled turn never hangs forever
+ * (`PI_AGY_SAFETY_TIMEOUT`, seconds; default 3600s). Reset on every live update
+ * and extended automatically while waiting on an explicit `schedule` timer.
+ */
 export function safetyTimeoutMs(): number {
   const raw = process.env.PI_AGY_SAFETY_TIMEOUT;
   const seconds = raw === undefined ? 3600 : Number(raw);

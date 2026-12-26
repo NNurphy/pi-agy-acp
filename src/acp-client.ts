@@ -132,11 +132,19 @@ export class AcpConnection {
   private stderrTail = "";
   private closed = false;
 
+  private readonly env: Record<string, string | undefined>;
+  private readonly cwd: string;
+  private readonly handlers: AcpHandlers;
+
   constructor(
-    private readonly env: Record<string, string | undefined>,
-    private readonly cwd: string,
-    private readonly handlers: AcpHandlers,
-  ) {}
+    env: Record<string, string | undefined>,
+    cwd: string,
+    handlers: AcpHandlers,
+  ) {
+    this.env = env;
+    this.cwd = cwd;
+    this.handlers = handlers;
+  }
 
   get alive(): boolean {
     return !this.closed;

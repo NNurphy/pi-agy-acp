@@ -38,12 +38,22 @@ export class AgySession {
   agySessionId?: string;
   current = { model: "", effort: "", mode: "" };
 
+  readonly key: string;
+  private readonly env: Record<string, string | undefined>;
+  readonly cwd: string;
+  readonly accountKey: string;
+
   constructor(
-    readonly key: string,
-    private readonly env: Record<string, string | undefined>,
-    readonly cwd: string,
-    readonly accountKey = activeAccountKey(),
-  ) {}
+    key: string,
+    env: Record<string, string | undefined>,
+    cwd: string,
+    accountKey = activeAccountKey(),
+  ) {
+    this.key = key;
+    this.env = env;
+    this.cwd = cwd;
+    this.accountKey = accountKey;
+  }
 
   get alive(): boolean {
     return !!this.connection?.alive;
@@ -135,6 +145,13 @@ export class AgySession {
     }
   }
 
+  cancel(): void {
+    this.permissionAbort?.abort();
+    if (this.connection?.alive && this.agySessionId) {
+      this.connection.cancel(this.agySessionId);
+    }
+  }
+
   close(): void {
     clearTimeout(this.idleTimer);
     this.permissionAbort?.abort();
@@ -189,7 +206,10 @@ export class AgySession {
 
 const sessions = new Map<string, AgySession>();
 /** agy session ids by Pi session key, kept after a process closes so the conversation can be reloaded. */
-const remembered = new Map<string, { agySessionId: string; syncedLength: number; syncedHash: string; cwd: string }>();
+const remembered = new Map<
+  string,
+  { agySessionId: string; syncedLength: number; syncedHash: string; cwd: string; accountKey?: string }
+>();
 
 export function getSession(key: string): AgySession | undefined {
   const session = sessions.get(key);
@@ -203,13 +223,21 @@ export async function openSession(
   options: { tryResume: boolean; accountKey?: string },
 ): Promise<{ session: AgySession; resumed: boolean }> {
   sessions.get(key)?.close();
-  const session = new AgySession(key, env, cwd, options.accountKey ?? activeAccountKey());
+  const targetAccountKey = options.accountKey ?? activeAccountKey();
+  const session = new AgySession(key, env, cwd, targetAccountKey);
   const memory = remembered.get(key);
-  const resumeId = options.tryResume && memory?.cwd === cwd ? memory.agySessionId : undefined;
+  const resumeId =
+    options.tryResume && memory?.cwd === cwd && (!memory.accountKey || memory.accountKey === targetAccountKey)
+      ? memory.agySessionId
+      : undefined;
   const { resumed } = await session.open(resumeId);
   if (resumed && memory) {
     session.syncedLength = memory.syncedLength;
     session.syncedHash = memory.syncedHash;
+  } else {
+    session.syncedLength = 0;
+    session.syncedHash = "";
+    remembered.delete(key);
   }
   sessions.set(key, session);
   return { session, resumed };
@@ -222,6 +250,7 @@ export function rememberSession(session: AgySession): void {
     syncedLength: session.syncedLength,
     syncedHash: session.syncedHash,
     cwd: session.cwd,
+    accountKey: session.accountKey,
   });
 }
 

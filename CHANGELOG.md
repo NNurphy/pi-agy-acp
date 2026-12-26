@@ -4,6 +4,21 @@ All notable changes to this project.
 Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows
 [SemVer](https://semver.org/).
 
+## [0.3.13] - 2026-12-26
+
+### Fixed
+
+- **Full context replay on `autoContinue` session rebuild (prevents cross-project context leaks).**
+  When `autoContinue` encounters a dead agy child (`!session.alive`) and `openSession(..., { tryResume: true, accountKey })` falls back to a fresh session (`resumed: false`) or an unsynced session, the plugin no longer sends a bare "继续" prompt. Instead, it replays the explicit working directory (`cwd`), an explicit directive forbidding scans of other `~/.gemini/antigravity-cli/brain` directories, earlier Pi transcript history (`historyPreamble`), the current turn's original user message (`userBlocks`, preserving image blocks), and a summary of partial text/tool progress produced before interruption. Reopened sessions also run the same `accountKey` / non-empty `availableModels` / target-model checks as initial startup, and `syncedLength`/`syncedHash` (plus `remembered` account tracking) are kept consistent so subsequent turns never misjudge sync state.
+- **Inactivity watchdog replacing fixed turn-duration hard kill (`PI_AGY_SAFETY_TIMEOUT`).**
+  Converted `safetyTimer` in `src/stream.ts` from a one-shot turn-start timeout into a resettable inactivity watchdog fed by every live update (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `_permission_request`, `_permission_answer`, `usage_update`). Long-running active tasks no longer get killed at the 60-minute mark.
+- **Schedule-wait awareness & truthful timeout diagnostics.**
+  When agy schedules a timer (`DurationSeconds`, `Timer:` output, or 5-field `CronExpression`, as well as active `scheduleCompleted` waits), the watchdog automatically extends its deadline to `max(idleTimeoutMs, remainingMs + graceMs)`. Added the missing `AgySession.cancel()` method so timeout cancellations actually send `session/cancel`, and updated timeout messages to distinguish continuous inactivity duration from total turn elapsed time.
+
+### Tests
+
+- Added `test/stream-resilience.test.mjs` covering `autoContinue` full replay on `resumed: false`, reopened `availableModels`/model validation, inactivity watchdog renewal across all live event types, real silence cancellation (`session/cancel`) and wording, `schedule` waits longer than the idle threshold, and pure helper edge cases.
+
 ## [0.3.12] - 2026-12-26
 
 ### Fixed

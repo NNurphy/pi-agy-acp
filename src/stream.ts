@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AcpToolCall, SessionUpdate } from "./acp-client.ts";
 import { type AgySession, forget, getSession, openSession, rememberSession } from "./session.ts";
-import { historyHash, historyPreamble, userBlocks } from "./transcript.ts";
+import { historyHash, historyPreamble, userBlocks, type PromptBlock } from "./transcript.ts";
 import { getMode } from "./mode.ts";
 import { activeAccountKey, loadAccounts, resolveActiveAccount } from "./accounts.ts";
 import { clearCooldown, startCooldown } from "./catalogue.ts";
@@ -48,6 +48,139 @@ function formatDurationSeconds(seconds: number): string {
   if (seconds < 60) return `${Math.round(seconds)}s`;
   const mins = Math.round(seconds / 60);
   return mins >= 60 ? `${(seconds / 3600).toFixed(1).replace(/\.0$/u, "")}h` : `${mins}m`;
+}
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const MAX_SCHEDULE_GRACE_MS = 5 * 60_000;
+const PARTIAL_TEXT_CLIP = 12_000;
+
+function parseDurationTextMs(raw: string): number | undefined {
+  const text = raw.trim();
+  if (!text) return undefined;
+  let totalMs = 0;
+  let matched = false;
+  const re = /(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)/giu;
+  for (const m of text.matchAll(re)) {
+    const value = Number(m[1]);
+    if (!Number.isFinite(value) || value <= 0) continue;
+    const unit = m[2].toLowerCase();
+    matched = true;
+    if (unit.startsWith("ms") || unit.startsWith("millisecond")) totalMs += value;
+    else if (unit.startsWith("s")) totalMs += value * 1000;
+    else if (unit.startsWith("m")) totalMs += value * 60_000;
+    else if (unit.startsWith("h")) totalMs += value * 3_600_000;
+    else if (unit.startsWith("d")) totalMs += value * 86_400_000;
+  }
+  return matched && totalMs > 0 ? totalMs : undefined;
+}
+
+function parseCronField(field: string, min: number, max: number): Set<number> | undefined {
+  const result = new Set<number>();
+  for (const part of field.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) return undefined;
+    const [rangePart, stepPart] = trimmed.split("/");
+    const step = stepPart === undefined ? 1 : Number(stepPart);
+    if (!Number.isInteger(step) || step <= 0) return undefined;
+    let start = min;
+    let end = max;
+    if (rangePart !== "*") {
+      if (rangePart.includes("-")) {
+        const [a, b] = rangePart.split("-").map(Number);
+        if (!Number.isInteger(a) || !Number.isInteger(b) || a < min || b > max || a > b) return undefined;
+        start = a;
+        end = b;
+      } else {
+        const n = Number(rangePart);
+        if (!Number.isInteger(n) || n < min || n > max) return undefined;
+        start = n;
+        end = stepPart === undefined ? n : max;
+      }
+    }
+    for (let v = start; v <= end; v += step) result.add(v);
+  }
+  return result.size ? result : undefined;
+}
+
+function nextCronDelayMs(expr: string, nowMs: number): number | undefined {
+  const fields = expr.trim().split(/\s+/u);
+  if (fields.length !== 5) return undefined;
+  const mins = parseCronField(fields[0], 0, 59);
+  const hours = parseCronField(fields[1], 0, 23);
+  const doms = parseCronField(fields[2], 1, 31);
+  const months = parseCronField(fields[3], 1, 12);
+  const rawDows = parseCronField(fields[4], 0, 7);
+  if (!mins || !hours || !doms || !months || !rawDows) return undefined;
+  const dows = new Set<number>();
+  for (const d of rawDows) dows.add(d === 7 ? 0 : d);
+
+  const probe = new Date(nowMs);
+  probe.setSeconds(0, 0);
+  probe.setMinutes(probe.getMinutes() + 1);
+  const maxSteps = 48 * 60; // scan up to 48 hours ahead
+  for (let i = 0; i < maxSteps; i += 1) {
+    if (
+      months.has(probe.getMonth() + 1) &&
+      doms.has(probe.getDate()) &&
+      dows.has(probe.getDay()) &&
+      hours.has(probe.getHours()) &&
+      mins.has(probe.getMinutes())
+    ) {
+      return Math.max(0, probe.getTime() - nowMs);
+    }
+    probe.setMinutes(probe.getMinutes() + 1);
+  }
+  return undefined;
+}
+
+/** Extract the explicit wait duration (ms) requested by a `schedule` tool call, if any. */
+export function scheduleDurationMs(call: AcpToolCall, nowMs = Date.now()): number | undefined {
+  const args = (call.args ?? call.rawInput ?? {}) as Record<string, unknown>;
+  const rawSeconds = args.DurationSeconds;
+  if (typeof rawSeconds === "number" && Number.isFinite(rawSeconds) && rawSeconds > 0) {
+    return rawSeconds * 1000;
+  }
+  if (typeof rawSeconds === "string" && rawSeconds.trim()) {
+    const parsed = Number(rawSeconds);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed * 1000;
+  }
+  for (const item of call.content ?? []) {
+    const text = item?.type === "content" ? item.content?.text : item?.text;
+    if (typeof text === "string") {
+      const m = /Timer:\s*([^,\n]+)/u.exec(text);
+      if (m?.[1]) {
+        const parsed = parseDurationTextMs(m[1]);
+        if (parsed) return parsed;
+      }
+    }
+  }
+  if (typeof args.CronExpression === "string" && args.CronExpression.trim()) {
+    return nextCronDelayMs(args.CronExpression, nowMs);
+  }
+  return undefined;
+}
+
+/**
+ * Effective watchdog delay: at least `idleTimeoutMs`, extended to cover an active `schedule`
+ * wait (`scheduledRemaining + grace`) so normal timer waits are never killed prematurely.
+ */
+export function computeWatchdogDelayMs(params: {
+  idleTimeoutMs: number;
+  scheduleCompleted: boolean;
+  scheduleWakeupAtMs?: number;
+  nowMs?: number;
+}): number {
+  const nowMs = params.nowMs ?? Date.now();
+  const base = Math.max(1, params.idleTimeoutMs);
+  const graceMs = Math.min(base, MAX_SCHEDULE_GRACE_MS);
+  let target = base;
+  if (params.scheduleWakeupAtMs !== undefined) {
+    const remainingMs = Math.max(0, params.scheduleWakeupAtMs - nowMs);
+    target = Math.max(target, remainingMs + graceMs);
+  } else if (params.scheduleCompleted) {
+    target = Math.max(target, base * 2);
+  }
+  return Math.min(Math.max(1, Math.round(target)), MAX_TIMEOUT_MS);
 }
 
 function scheduleWaitLabel(call: AcpToolCall): string {
@@ -138,15 +271,113 @@ function watchAgyFailures(
   };
 }
 
-/** 超时且没有拿到任何错误行时，原样展示 agy 最近几行日志，不猜测原因。 */
-function describeTimeout(limitMs: number, tail: string[]): string {
-  const waited =
-    limitMs < 60_000 ? `${Math.round(limitMs / 1000)} 秒` : `${Math.round(limitMs / 60000)} 分钟`;
-  const head = `agy 已 ${waited} 没有返回结果，已中止本轮（agy 未通过 ACP 返回错误，也未写出错误行）。`;
+function formatWaitZh(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0 秒";
+  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
+  return `${Math.round(ms / 60_000)} 分钟`;
+}
+
+/** 超时且没有拿到任何错误行时，原样展示 agy 最近几行日志，如实区分连续无活动时长与本轮总耗时。 */
+export function describeTimeout(
+  idleMs: number,
+  tail: string[],
+  options?: { totalMs?: number; hadActivity?: boolean; scheduledWaitMs?: number },
+): string {
+  const idleText = formatWaitZh(idleMs);
+  const totalText =
+    options?.totalMs !== undefined ? formatWaitZh(Math.max(options.totalMs, idleMs)) : undefined;
+  const scheduleNote =
+    options?.scheduledWaitMs && options.scheduledWaitMs > 0
+      ? `（含定时等待 ${formatWaitZh(options.scheduledWaitMs)}）`
+      : "";
+  const head = options?.hadActivity
+    ? `agy 已连续 ${idleText} 无任何输出/活动${totalText ? `（本轮总耗时 ${totalText}）` : ""}${scheduleNote}，已中止本轮（agy 未通过 ACP 返回错误，也未写出错误行）。`
+    : `agy 已连续 ${idleText} 无任何输出/活动${totalText ? `（本轮总耗时 ${totalText}，尚未收到任何响应）` : ""}${scheduleNote}，已中止本轮（agy 未通过 ACP 返回错误，也未写出错误行）。`;
   const body = tail.length
     ? `\nagy 日志最近 ${tail.length} 行（原样）：\n${tail.join("\n")}`
     : "\n（agy 没有写出任何日志行）";
   return head + body;
+}
+
+function clipPartialText(text: string): string {
+  if (text.length <= PARTIAL_TEXT_CLIP) return text;
+  const headLen = Math.floor(PARTIAL_TEXT_CLIP * 0.35);
+  const tailLen = PARTIAL_TEXT_CLIP - headLen;
+  const omitted = text.length - headLen - tailLen;
+  return `${text.slice(0, headLen)}\n[... ${omitted} more characters omitted ...]\n${text.slice(-tailLen)}`;
+}
+
+/** Summarize assistant prose and tool calls already produced in the interrupted turn. */
+export function buildPartialProgressSummary(
+  outputContent: AssistantMessage["content"],
+  tools: ReadonlyMap<string, AcpToolCall>,
+): string | undefined {
+  const assistantLines: string[] = [];
+  for (const block of outputContent) {
+    if (block.type !== "text" || !block.text) continue;
+    for (const line of block.text.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("> ")) continue;
+      assistantLines.push(line);
+    }
+  }
+  const toolLines: string[] = [];
+  for (const call of tools.values()) {
+    const status =
+      call.status === "completed"
+        ? `completed (${toolOutcome(call)})`
+        : call.status === "failed"
+          ? "failed"
+          : call.status ?? "in_progress";
+    toolLines.push(`- ${describeTool(call)} [${status}]`);
+  }
+  const sections: string[] = [];
+  if (assistantLines.length) {
+    sections.push(`已产出文本：\n${clipPartialText(assistantLines.join("\n"))}`);
+  }
+  if (toolLines.length) {
+    sections.push(`已执行/进行中的工具调用：\n${toolLines.join("\n")}`);
+  }
+  return sections.length ? sections.join("\n\n") : undefined;
+}
+
+/**
+ * Full context replay for `autoContinue` when the agy session had to be rebuilt as a new
+ * (or unsynced) session. Never sends a bare "继续" to a blank agy session.
+ */
+export function buildAutoContinueReplayBlocks(params: {
+  cwd: string;
+  history: readonly Message[];
+  last: Message;
+  outputContent: AssistantMessage["content"];
+  tools: ReadonlyMap<string, AcpToolCall>;
+  reason: string;
+}): PromptBlock[] {
+  const { cwd, history, last, outputContent, tools, reason } = params;
+  const blocks: PromptBlock[] = [];
+  const header = [
+    `当前工作目录（cwd）：${cwd}`,
+    "这是中断后重建的新 agy 会话，完整历史与本轮上下文已由 Pi 在下方重放。",
+    "严禁扫描或读取其他 ~/.gemini/antigravity-cli/brain 目录来猜测上下文。",
+  ].join("\n");
+  const preamble = historyPreamble(history);
+  if (preamble) {
+    blocks.push({ type: "text", text: `${header}\n\n${preamble}` });
+  } else {
+    blocks.push({ type: "text", text: `${header}\n\n以下是本轮用户的原始消息：` });
+  }
+  blocks.push(...userBlocks(last));
+
+  const partialSummary = buildPartialProgressSummary(outputContent, tools);
+  const tailParts: string[] = [];
+  if (partialSummary) {
+    tailParts.push(`本轮中断前已产出的文本与工具摘要：\n<partial_progress>\n${partialSummary}\n</partial_progress>`);
+  }
+  tailParts.push(
+    `继续。上次中断原因：${reason}。请严格在当前工作目录（${cwd}）下，基于上述重放的历史、本轮用户原始消息与中断前已产出进度从断点往下做；不要重复已完成的步骤，不要重述计划，也不要读取其他 ~/.gemini/antigravity-cli/brain 目录。`,
+  );
+  blocks.push({ type: "text", text: tailParts.join("\n\n") });
+  return blocks;
 }
 
 /** Last-resort guard against a turn that never settles. Not a failure detector. */
@@ -251,6 +482,8 @@ export function streamAgyAcp(
   };
 
   let activeSession: AgySession | undefined;
+  let syncedActiveSession: AgySession | undefined;
+  let activeKey: string | undefined;
   let timedOut = false;
   /** 最近几行 agy 日志（原样），超时或异常时一并展示，避免"无信息下结论"。 */
   const agyLogTail: string[] = [];
@@ -258,12 +491,14 @@ export function streamAgyAcp(
 
   void (async () => {
     try {
+      const turnStartedAt = Date.now();
       const env = { ...(options?.env ?? {}) } as Record<string, string | undefined>;
       const messages: Message[] = context.messages.filter((message) => message.role !== "system");
       const last = messages[messages.length - 1];
       if (last?.role !== "user") throw new Error("agy ACP turns must end with a user message");
       const history = messages.slice(0, -1);
       const key = options?.sessionId ?? `ephemeral-${Date.now()}-${Math.random()}`;
+      activeKey = key;
       const cwd = process.cwd();
       const historyKey = historyHash(history);
 
@@ -291,43 +526,73 @@ export function streamAgyAcp(
         { accountId: active.account?.id },
       );
 
+      const validateAndConfigureSession = async (targetSession: AgySession): Promise<void> => {
+        if (targetSession.accountKey !== accountKey) {
+          lastFailure = {
+            kind: "auth",
+            retryable: false,
+            raw: `agy 会话账号不一致（期望 ${accountKey}，实际 ${targetSession.accountKey}）`,
+          };
+          forget(key);
+          throw new Error(describeAgyFailure(lastFailure));
+        }
+        if (targetSession.availableModels.length === 0) {
+          // agy 的模型目录为空 = 登录态尚未就绪，此时任何 model 都会被当成未知。
+          const evidence = catalogueFailureEvidence(targetSession.agyPid);
+          lastFailure = {
+            kind: "network",
+            retryable: true,
+            raw:
+              evidence ??
+              "agy 模型目录为空：session/new 返回的 availableModels 是空的（拿不到模型列表）",
+          };
+          forget(key); // 下次重试要重新起一个 agy 子进程，等它把登录态准备好
+          throw new Error(describeAgyFailure(lastFailure));
+        }
+        // The catalogue lists effort variants (`gemini-4-neon-high`); the config option takes the
+        // base id (`gemini-4-neon`), so accept either form.
+        const known = targetSession.availableModels.some(
+          (available) => available === model.id || available.startsWith(`${model.id}-`),
+        );
+        if (!known) {
+          throw new Error(
+            `当前账号没有模型 ${model.id}（agy 目录：${targetSession.availableModels.slice(0, 6).join(", ")}…）。` +
+              "换一个模型，或确认 Cockpit 当前账号与你选的模型匹配。",
+          );
+        }
+        await targetSession.configure({
+          model: model.id,
+          effort: effortFor(model, options?.reasoning),
+          mode: getMode(cwd, env),
+        });
+      };
+
       let session = getSession(key);
       let replay = false;
-      if (!session || session.syncedLength !== history.length || session.syncedHash !== historyKey || session.cwd !== cwd) {
+      if (
+        !session ||
+        session.syncedLength !== history.length ||
+        session.syncedHash !== historyKey ||
+        session.cwd !== cwd ||
+        session.accountKey !== accountKey
+      ) {
         const opened = await openSession(key, env, cwd, { tryResume: true, accountKey });
         session = opened.session;
         const resumedInSync =
-          opened.resumed && session.syncedLength === history.length && session.syncedHash === historyKey;
+          opened.resumed &&
+          session.syncedLength === history.length &&
+          session.syncedHash === historyKey &&
+          session.cwd === cwd &&
+          session.accountKey === accountKey;
+        if (!resumedInSync) {
+          session.syncedLength = 0;
+          session.syncedHash = "";
+        }
         replay = !resumedInSync && history.length > 0;
       }
 
       activeSession = session;
-      const mode = getMode(cwd, env);
-      if (session.availableModels.length === 0) {
-        // agy 的模型目录为空 = 登录态尚未就绪，此时任何 model 都会被当成未知。
-        const evidence = catalogueFailureEvidence(session.agyPid);
-        lastFailure = {
-          kind: "network",
-          retryable: true,
-          raw:
-            evidence ??
-            "agy 模型目录为空：session/new 返回的 availableModels 是空的（拿不到模型列表）",
-        };
-        forget(key); // 下次重试要重新起一个 agy 子进程，等它把登录态准备好
-        throw new Error(describeAgyFailure(lastFailure));
-      }
-      // The catalogue lists effort variants (`gemini-4-neon-high`); the config option takes the
-      // base id (`gemini-4-neon`), so accept either form.
-      const known = session.availableModels.some(
-        (available) => available === model.id || available.startsWith(`${model.id}-`),
-      );
-      if (!known) {
-        throw new Error(
-          `当前账号没有模型 ${model.id}（agy 目录：${session.availableModels.slice(0, 6).join(", ")}…）。` +
-            "换一个模型，或确认 Cockpit 当前账号与你选的模型匹配。",
-        );
-      }
-      await session.configure({ model: model.id, effort: effortFor(model, options?.reasoning), mode });
+      await validateAndConfigureSession(session);
 
       const blocks = userBlocks(last);
       if (replay) {
@@ -344,8 +609,18 @@ export function streamAgyAcp(
       let scheduleCallId: string | undefined;
       let scheduleCompleted = false;
       let scheduleLabelText = "";
+      let scheduleDurationValueMs: number | undefined;
+      let scheduleWakeupAtMs: number | undefined;
       let waitStatusActive = false;
       let scheduleWaitTimer: NodeJS.Timeout | undefined;
+
+      const clearScheduleState = () => {
+        scheduleCompleted = false;
+        scheduleLabelText = "";
+        scheduleCallId = undefined;
+        scheduleDurationValueMs = undefined;
+        scheduleWakeupAtMs = undefined;
+      };
 
       const clearScheduleWaitTimer = () => {
         if (scheduleWaitTimer) {
@@ -364,9 +639,7 @@ export function streamAgyAcp(
         clearScheduleWaitTimer();
         if (waitStatusActive) {
           setWaitStatus(undefined);
-          scheduleCompleted = false;
-          scheduleLabelText = "";
-          scheduleCallId = undefined;
+          clearScheduleState();
         }
       };
 
@@ -379,17 +652,20 @@ export function streamAgyAcp(
         scheduleWaitTimer.unref?.();
       };
 
+      const makeReplyStream = () =>
+        createReplyStream({
+          beforeText: () => {
+            if (text && text.text.endsWith(String.fromCharCode(10)) && text.text.trimEnd().split(String.fromCharCode(10)).pop()?.startsWith("> ")) appendText(String.fromCharCode(10));
+          },
+          // Forward lazily: appendText is declared below this point.
+          appendText: (delta: string) => appendText(delta),
+          onIdleFlush: () => {
+            if (scheduleCompleted && scheduleLabelText) setWaitStatus(scheduleLabelText);
+          },
+        });
+
       /** agy 把上游失败当成回复文本交回来（整段，或挂在长回复末尾）；扣住尾部一段再输出。 */
-      const replyStream = createReplyStream({
-        beforeText: () => {
-          if (text && text.text.endsWith(String.fromCharCode(10)) && text.text.trimEnd().split(String.fromCharCode(10)).pop()?.startsWith("> ")) appendText(String.fromCharCode(10));
-        },
-        // Forward lazily: appendText is declared below this point.
-        appendText: (delta: string) => appendText(delta),
-        onIdleFlush: () => {
-          if (scheduleCompleted && scheduleLabelText) setWaitStatus(scheduleLabelText);
-        },
-      });
+      let replyStream = makeReplyStream();
 
       const closeText = () => {
         if (!text) return;
@@ -429,24 +705,33 @@ export function streamAgyAcp(
         appendText(`${needsBreak ? "\n" : ""}> ${line}\n`);
       };
 
-      // Failures are detected from agy's own error text (watchAgyFailures). The timer
-      // below is only a last-resort guard so a turn can never hang forever.
+      // Failures are detected from agy's own error text (watchAgyFailures). The watchdog
+      // below is a resettable inactivity guard so active long-running tasks and schedule waits
+      // are never killed prematurely while truly stalled turns still abort cleanly.
       let safetyTimer: NodeJS.Timeout | undefined;
+      let touchWatchdog: (() => void) | undefined;
       timedOut = false;
+
+      const recordLiveActivity = () => {
+        syncedActiveSession = session;
+        touchWatchdog?.();
+      };
 
       const sink = {
         update(update: SessionUpdate) {
           switch (update.sessionUpdate) {
             case "agent_message_chunk": {
-              if (update.content?.type !== "text") break;
               onAgyActivity();
+              recordLiveActivity();
+              if (update.content?.type !== "text") break;
               // agy 会把错误文案当回复写回来；过滤在 replyStream 内完成。
               replyStream.agentText(update.content.text ?? "");
               break;
             }
             case "agent_thought_chunk":
+              onAgyActivity();
+              recordLiveActivity();
               if (update.content?.type === "text") {
-                onAgyActivity();
                 replyStream.flush();
                 appendThinking(update.content.text ?? "");
               }
@@ -460,28 +745,54 @@ export function streamAgyAcp(
                 scheduleCallId = call.toolCallId;
                 scheduleCompleted = false;
                 scheduleLabelText = scheduleWaitLabel(call);
+                const durationMs = scheduleDurationMs(call);
+                scheduleDurationValueMs = durationMs;
+                scheduleWakeupAtMs = durationMs ? Date.now() + durationMs : undefined;
               }
+              recordLiveActivity();
               logLine(`agy ${describeTool(call)}`);
               break;
             }
             case "tool_call_update": {
-              const call = { ...tools.get(update.toolCallId), ...(update as unknown as AcpToolCall) };
+              const prev = tools.get(update.toolCallId);
+              const incoming = update as unknown as AcpToolCall;
+              const call: AcpToolCall = {
+                ...prev,
+                ...incoming,
+                name: incoming.name ?? prev?.name,
+                title: incoming.title ?? prev?.title,
+                args: incoming.args ?? prev?.args,
+                rawInput: incoming.rawInput ?? prev?.rawInput,
+              };
               tools.set(call.toolCallId, call);
               if (call.toolCallId === scheduleCallId || isScheduleTool(call)) {
+                scheduleCallId = call.toolCallId;
                 scheduleLabelText = scheduleWaitLabel(call);
+                const durationMs = scheduleDurationMs(call);
+                if (durationMs && durationMs > 0) {
+                  scheduleDurationValueMs = durationMs;
+                  scheduleWakeupAtMs = Date.now() + durationMs;
+                }
                 if (call.status === "completed") {
                   scheduleCompleted = true;
+                  if (scheduleDurationValueMs && scheduleDurationValueMs > 0) {
+                    scheduleWakeupAtMs = Date.now() + scheduleDurationValueMs;
+                  }
                   armScheduleWaitTimer();
                 } else if (call.status === "failed") {
-                  scheduleCompleted = false;
-                  scheduleLabelText = "";
+                  clearScheduleState();
                 }
               }
+              recordLiveActivity();
               if (call.status === "completed") logLine(`  ✓ ${toolOutcome(call)}`);
               if (call.status === "failed") logLine(`  ✗ failed`);
               break;
             }
+            case "_permission_request":
+              recordLiveActivity();
+              break;
             case "_permission_answer": {
+              recordLiveActivity();
               const allowed = update.outcome?.outcome === "selected" && /^allow/u.test(
                 update.request.options.find((option: any) => option.optionId === update.outcome.optionId)?.kind ?? "",
               );
@@ -489,18 +800,19 @@ export function streamAgyAcp(
               break;
             }
             case "usage_update":
+              recordLiveActivity();
               break;
           }
         },
       };
 
-      // One attempt = one ACP prompt guarded by the log watcher and the safety timer.
+      // One attempt = one ACP prompt guarded by the log watcher and the inactivity watchdog.
       // Auto-continue re-sends the turn when it ends without finishing (upstream hiccup,
       // a gate, an empty reply), so an unattended agent never waits forever.
       const autoContinueEnabled = autoContinueOn();
       const maxAttempts = autoContinueMax();
 
-      const runAttempt = async (promptBlocks: typeof blocks) => {
+      const runAttempt = async (promptBlocks: PromptBlock[]) => {
         let rejectFailure: ((error: Error) => void) | undefined;
         const failure = new Promise<never>((_, reject) => {
           rejectFailure = reject;
@@ -518,35 +830,72 @@ export function streamAgyAcp(
         const safety = new Promise<never>((_, reject) => {
           rejectSafety = reject;
         });
-        const limitMs = safetyTimeoutMs();
-        safetyTimer = setTimeout(() => {
-          timedOut = true;
-          try {
-            session.cancel();
-          } catch {
-            // best effort
+        const idleTimeoutMs = safetyTimeoutMs();
+        let lastActivityAt = Date.now();
+        let hadActivity = false;
+        let attemptDone = false;
+        const armWatchdog = (markActivity: boolean) => {
+          if (safetyTimer) {
+            clearTimeout(safetyTimer);
+            safetyTimer = undefined;
           }
-          rejectSafety?.(
-            new Error(describeTimeout(limitMs, agyLogTail)),
-          );
-        }, limitMs);
-        safetyTimer.unref?.();
+          if (attemptDone) return;
+          const now = Date.now();
+          if (markActivity) {
+            hadActivity = true;
+            lastActivityAt = now;
+          }
+          const delayMs = computeWatchdogDelayMs({
+            idleTimeoutMs,
+            scheduleCompleted,
+            scheduleWakeupAtMs,
+            nowMs: now,
+          });
+          safetyTimer = setTimeout(() => {
+            if (attemptDone) return;
+            timedOut = true;
+            try {
+              session.cancel();
+            } catch {
+              // best effort
+            }
+            const firedAt = Date.now();
+            const idleMs = Math.max(delayMs, firedAt - lastActivityAt);
+            const totalMs = firedAt - turnStartedAt;
+            rejectSafety?.(
+              new Error(
+                describeTimeout(idleMs, agyLogTail, {
+                  totalMs,
+                  hadActivity,
+                  scheduledWaitMs:
+                    scheduleCompleted || scheduleWakeupAtMs !== undefined ? scheduleDurationValueMs : undefined,
+                }),
+              ),
+            );
+          }, delayMs);
+          safetyTimer.unref?.();
+        };
+        touchWatchdog = () => armWatchdog(true);
+        armWatchdog(false);
         try {
           return await Promise.race([safety, session.prompt(promptBlocks, sink, options?.signal), failure]);
         } finally {
-          if (safetyTimer) clearTimeout(safetyTimer);
+          attemptDone = true;
+          touchWatchdog = undefined;
+          if (safetyTimer) {
+            clearTimeout(safetyTimer);
+            safetyTimer = undefined;
+          }
           stopWatch();
           clearScheduleWaitTimer();
           setWaitStatus(undefined);
-          scheduleCompleted = false;
-          scheduleLabelText = "";
-          scheduleCallId = undefined;
+          clearScheduleState();
           replyStream.dispose();
         }
       };
 
       let result!: Awaited<ReturnType<typeof session.prompt>>;
-      let nextBlocks: typeof blocks = blocks;
+      let nextBlocks: PromptBlock[] = blocks;
       for (let attempt = 0; ; attempt++) {
         try {
           result = await runAttempt(nextBlocks);
@@ -582,30 +931,60 @@ export function streamAgyAcp(
           }
           break;
         } catch (error) {
+          // Release any safe held-back text before logging or building partial progress summary.
+          replyStream.flush();
           const reason = lastFailure ? describeAgyFailure(lastFailure) : normalizeError(error);
           const retryable = !lastFailure || lastFailure.retryable || timedOut;
           if (!autoContinueEnabled || attempt >= maxAttempts || !retryable || options?.signal?.aborted) throw error;
           const waitMs = 1200 * (attempt + 1);
           logLine(`⚠️ ${reason}｜自动继续（第 ${attempt + 1}/${maxAttempts} 次，${Math.round(waitMs / 1000)}s 后）`);
           await new Promise((resolve) => setTimeout(resolve, waitMs));
+          options?.signal?.throwIfAborted();
           lastFailure = undefined;
           timedOut = false;
+          replyStream.dispose();
+          replyStream = makeReplyStream();
           if (!session.alive) {
-            const reopened = await openSession(key, env, cwd, { tryResume: true });
+            const previousSessionId = session.agySessionId;
+            const reopened = await openSession(key, env, cwd, { tryResume: true, accountKey });
             session = reopened.session;
             activeSession = session;
-            await session.configure({
-              model: model.id,
-              effort: effortFor(model, options?.reasoning),
-              mode: getMode(cwd, env),
-            });
+            await validateAndConfigureSession(session);
+            const resumedInSync =
+              reopened.resumed &&
+              session.syncedLength === history.length &&
+              session.syncedHash === historyKey &&
+              session.cwd === cwd &&
+              session.accountKey === accountKey &&
+              session.agySessionId === previousSessionId;
+            if (!resumedInSync) {
+              session.syncedLength = 0;
+              session.syncedHash = "";
+              replay = true;
+              nextBlocks = buildAutoContinueReplayBlocks({
+                cwd,
+                history,
+                last,
+                outputContent: output.content,
+                tools,
+                reason,
+              });
+            } else {
+              nextBlocks = [
+                {
+                  type: "text",
+                  text: `继续。上次中断原因：${reason}。从断点往下做，不要重复已完成的步骤，也不要重述计划。`,
+                },
+              ];
+            }
+          } else {
+            nextBlocks = [
+              {
+                type: "text",
+                text: `继续。上次中断原因：${reason}。从断点往下做，不要重复已完成的步骤，也不要重述计划。`,
+              },
+            ];
           }
-          nextBlocks = [
-            {
-              type: "text",
-              text: `继续。上次中断原因：${reason}。从断点往下做，不要重复已完成的步骤，也不要重述计划。`,
-            },
-          ];
         }
       }
       closeThinking();
@@ -680,10 +1059,16 @@ export function streamAgyAcp(
         output.stopReason = "stop";
         output.errorMessage = undefined;
         const synced = [...context.messages.filter((m) => m.role !== "system"), output];
-        if (activeSession) {
+        if (activeSession && activeSession.alive && activeSession === syncedActiveSession) {
           activeSession.syncedLength = synced.length;
           activeSession.syncedHash = historyHash(synced);
           rememberSession(activeSession);
+        } else {
+          if (activeSession) {
+            activeSession.syncedLength = 0;
+            activeSession.syncedHash = "";
+          }
+          if (activeKey) forget(activeKey);
         }
         stream.push({ type: "done", reason: "stop", message: output });
         stream.end();
